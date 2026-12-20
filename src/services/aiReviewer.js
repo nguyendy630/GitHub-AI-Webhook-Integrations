@@ -8,8 +8,8 @@ class AIReviewer {
         }
         this.ai = new OpenAI();
         this.apiKey = process.env.OPENAI_API_KEY;
-        this.model = 'gpt-5.4-nano';
-        logger.info("AIReviewer initialized.");
+        this.model = process.env.REVIEW_MODEL || 'gpt-5.4-nano';
+        logger.info("AIReviewer initialized.", { model: this.model });
     }
 
     /**

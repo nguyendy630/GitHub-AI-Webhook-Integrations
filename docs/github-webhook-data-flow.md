@@ -89,6 +89,7 @@ The webhook endpoint only handles ingress and verification. The expensive review
 - `GH_WEBHOOK` for webhook signature verification
 - `GH_TOKEN` for GitHub API access
 - `OPENAI_API_KEY` for AI review generation
+- `REVIEW_MODEL` (optional) for the OpenAI model used for reviews; defaults to `gpt-5.4-nano`
 - `APP_BASE_URL` or `VERCEL_URL` for dispatching the review job
 
 ## Short version
