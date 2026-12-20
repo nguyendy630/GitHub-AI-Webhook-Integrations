@@ -32,6 +32,7 @@ describe("GithubService review comments", () => {
         octokit = createOctokitMock();
         services.octokit = octokit;
         services.authenticatedLogin = null;
+        services.authenticatedLoginSource = null;
         services.authenticatedLoginPromise = null;
         octokit.users.getAuthenticated.mockResolvedValue({ data: { login: "review-bot" } });
         octokit.issues.listComments.mockResolvedValue({ data: [] });
@@ -241,6 +242,66 @@ describe("GithubService review comments", () => {
             body: `${MARKER}\nNo issues found in the latest review.`,
         });
         expect(octokit.issues.createComment).not.toHaveBeenCalled();
+    });
+
+    it("matches GH_BOT_LOGIN case-insensitively and accepts a bare app slug", async () => {
+        const originalLogin = process.env.GH_BOT_LOGIN;
+        process.env.GH_BOT_LOGIN = "Review-Bot";
+        octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+        octokit.issues.listComments.mockResolvedValue({
+            data: [
+                { id: 44, body: `${MARKER}\nold findings`, user: { login: "review-bot[bot]", type: "Bot" } },
+            ],
+        });
+        octokit.issues.updateComment.mockResolvedValue({
+            data: { id: 44, body: `${MARKER}\nNo issues`, user: { login: "review-bot[bot]", type: "Bot" } },
+        });
+
+        try {
+            await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
+        } finally {
+            if (originalLogin === undefined) {
+                delete process.env.GH_BOT_LOGIN;
+            } else {
+                process.env.GH_BOT_LOGIN = originalLogin;
+            }
+        }
+
+        expect(octokit.issues.updateComment).toHaveBeenCalled();
+        expect(octokit.issues.createComment).not.toHaveBeenCalled();
+    });
+
+    it("does not match a human account when GH_BOT_LOGIN is a bare app slug", async () => {
+        const originalLogin = process.env.GH_BOT_LOGIN;
+        process.env.GH_BOT_LOGIN = "review-bot";
+        octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+        octokit.issues.listComments.mockResolvedValue({
+            data: [
+                { id: 9, body: `${MARKER}\nspoofed`, user: { login: "review-bot", type: "User" } },
+            ],
+        });
+
+        try {
+            await services.postPRComment("me", "project", 2, "fresh review");
+        } finally {
+            if (originalLogin === undefined) {
+                delete process.env.GH_BOT_LOGIN;
+            } else {
+                process.env.GH_BOT_LOGIN = originalLogin;
+            }
+        }
+
+        expect(octokit.issues.createComment).toHaveBeenCalled();
+        expect(octokit.issues.updateComment).not.toHaveBeenCalled();
+    });
+
+    it("replaces a fallback login after GitHub identity lookup succeeds", async () => {
+        services.authenticatedLogin = "Review-Bot";
+        services.authenticatedLoginSource = "config";
+        octokit.users.getAuthenticated.mockResolvedValue({ data: { login: "review-bot[bot]" } });
+
+        await expect(services.getAuthenticatedLogin()).resolves.toBe("review-bot[bot]");
+        expect(services.authenticatedLoginSource).toBe("github");
     });
 
     it("paginates pull request files beyond the first page", async () => {

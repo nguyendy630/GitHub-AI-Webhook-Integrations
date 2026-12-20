@@ -16,6 +16,7 @@ class GithubService {
 
         this.commentLocks = new Map();
         this.authenticatedLogin = null;
+        this.authenticatedLoginSource = null;
         this.authenticatedLoginPromise = null;
         logger.info("GitHub Service Initialized");
     }
@@ -313,7 +314,7 @@ class GithubService {
      * @returns {Promise<string|null>}
      */
     async getAuthenticatedLogin() {
-        if (this.authenticatedLogin) {
+        if (this.authenticatedLogin && this.authenticatedLoginSource === "github") {
             return this.authenticatedLogin;
         }
 
@@ -341,6 +342,7 @@ class GithubService {
                 const login = data && data.login ? data.login : null;
                 if (login) {
                     this.authenticatedLogin = login;
+                    this.authenticatedLoginSource = "github";
                 }
                 return login;
             } catch (error) {
@@ -356,6 +358,7 @@ class GithubService {
             : "";
         if (configuredLogin) {
             this.authenticatedLogin = configuredLogin;
+            this.authenticatedLoginSource = "config";
             return configuredLogin;
         }
 
@@ -367,9 +370,45 @@ class GithubService {
      * @param {object} comment
      */
     rememberAuthenticatedLogin(comment) {
-        if (!this.authenticatedLogin && comment && comment.user && comment.user.login) {
-            this.authenticatedLogin = comment.user.login;
+        const login = comment && comment.user && comment.user.login;
+        if (!login || this.authenticatedLoginSource === "github") {
+            return;
         }
+
+        this.authenticatedLogin = login;
+        this.authenticatedLoginSource = "comment";
+    }
+
+    /**
+     * Compares GitHub logins case-insensitively and accepts a bare app slug
+     * for Bot comments that use the `[bot]` suffix.
+     * @param {object} comment
+     * @param {string} authenticatedLogin
+     * @returns {boolean}
+     */
+    loginsMatch(comment, authenticatedLogin) {
+        const commentLogin = comment && comment.user && comment.user.login;
+        if (typeof commentLogin !== "string" || typeof authenticatedLogin !== "string") {
+            return false;
+        }
+
+        const actual = commentLogin.trim().toLowerCase();
+        const expected = authenticatedLogin.trim().toLowerCase();
+        if (!actual || !expected) {
+            return false;
+        }
+
+        if (actual === expected) {
+            const commentIsBot = comment.user.type === "Bot" || actual.endsWith("[bot]");
+            // A bare configured slug must not match a human account of the same name.
+            if (!expected.endsWith("[bot]") && !commentIsBot && this.authenticatedLoginSource === "config") {
+                return false;
+            }
+            return true;
+        }
+
+        const commentIsBot = comment.user.type === "Bot" || actual.endsWith("[bot]");
+        return commentIsBot && !expected.endsWith("[bot]") && actual === `${expected}[bot]`;
     }
 
     /**
@@ -383,8 +422,7 @@ class GithubService {
             return false;
         }
 
-        const login = comment.user && comment.user.login;
-        return Boolean(authenticatedLogin && login === authenticatedLogin);
+        return Boolean(authenticatedLogin && this.loginsMatch(comment, authenticatedLogin));
     }
 
     /**
