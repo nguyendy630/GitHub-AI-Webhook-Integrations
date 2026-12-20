@@ -14,6 +14,8 @@ class GithubService {
         }
 
         this.commentLocks = new Map();
+        this.authenticatedLogin = null;
+        this.authenticatedLoginResolved = false;
         logger.info("GitHub Service Initialized");
     }
 
@@ -290,7 +292,7 @@ class GithubService {
      * @returns {Promise<string|null>}
      */
     async getAuthenticatedLogin() {
-        if (this.authenticatedLogin) {
+        if (this.authenticatedLoginResolved) {
             return this.authenticatedLogin;
         }
 
@@ -298,13 +300,15 @@ class GithubService {
         try {
             const { data } = await octokit.users.getAuthenticated();
             this.authenticatedLogin = data && data.login ? data.login : null;
-            return this.authenticatedLogin;
         } catch (error) {
             logger.warn("Could not resolve authenticated GitHub user", {
                 error: error.message,
             });
-            return null;
+            this.authenticatedLogin = null;
         }
+
+        this.authenticatedLoginResolved = true;
+        return this.authenticatedLogin;
     }
 
     /**
@@ -353,6 +357,8 @@ class GithubService {
 
     /**
      * Serializes comment writes for a single pull request in this process.
+     * Multiple worker processes are not covered by this lock; duplicate cleanup
+     * in reconcileReviewComments is the remaining guard in that case.
      * @param {string} owner
      * @param {string} repo
      * @param {number} prNumber

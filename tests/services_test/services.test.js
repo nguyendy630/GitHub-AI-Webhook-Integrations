@@ -27,6 +27,7 @@ describe("GithubService review comments", () => {
         octokit = createOctokitMock();
         services.octokit = octokit;
         services.authenticatedLogin = undefined;
+        services.authenticatedLoginResolved = false;
         octokit.users.getAuthenticated.mockResolvedValue({ data: { login: "review-bot" } });
         octokit.issues.listComments.mockResolvedValue({ data: [] });
         octokit.issues.createComment.mockResolvedValue({ data: { id: 11, body: "created" } });
@@ -146,5 +147,14 @@ describe("GithubService review comments", () => {
             comment_id: 23,
         });
         expect(octokit.issues.createComment).not.toHaveBeenCalled();
+    });
+
+    it("caches a failed authenticated-user lookup", async () => {
+        octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+
+        await expect(services.getAuthenticatedLogin()).resolves.toBeNull();
+        await expect(services.getAuthenticatedLogin()).resolves.toBeNull();
+
+        expect(octokit.users.getAuthenticated).toHaveBeenCalledTimes(1);
     });
 });

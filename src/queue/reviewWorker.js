@@ -63,38 +63,39 @@ async function processReview(job) {
         skippedInvalid: files.length - validFiles.length,
     });
 
+    let commentBody = "";
+
     if (filesToReview.length === 0) {
         logger.info("No files eligible for review", { jobId: job.id, pr: prNumber, repo });
-        return;
-    }
+    } else {
+        // Phase 2: Analyze and review each file in parallel.
+        const reviewPromises = filesToReview.map(async (file) => {
+            const analysis = diffParser.analyzeDiff(file.patch, file.filename);
+            return aiReviewer.reviewCode(file, analysis);
+        });
 
-    // Phase 2: Analyze and review each file in parallel.
-    const reviewPromises = filesToReview.map(async (file) => {
-        const analysis = diffParser.analyzeDiff(file.patch, file.filename);
-        return aiReviewer.reviewCode(file, analysis);
-    });
+        const results = await Promise.allSettled(reviewPromises);
+        const reviews = results
+            .filter(result => result.status === "fulfilled" && !result.value.reviewFailed)
+            .map(result => result.value);
+        const failedCount = results.length - reviews.length;
 
-    const results = await Promise.allSettled(reviewPromises);
-    const reviews = results
-        .filter(result => result.status === "fulfilled" && !result.value.reviewFailed)
-        .map(result => result.value);
-    const failedCount = results.length - reviews.length;
+        logger.info("Reviews completed", {
+            jobId: job.id,
+            total: filesToReview.length,
+            succeeded: reviews.length,
+            failed: failedCount,
+        });
 
-    logger.info("Reviews completed", {
-        jobId: job.id,
-        total: filesToReview.length,
-        succeeded: reviews.length,
-        failed: failedCount,
-    });
+        // Phase 3: Format and post PR comment if issues found.
+        commentBody = formatReviewsAsMarkdown(reviews);
 
-    // Phase 3: Format and post PR comment if issues found.
-    let commentBody = formatReviewsAsMarkdown(reviews);
-
-    if (failedCount > 0) {
-        const failureNotice = `⚠️ **${failedCount} file(s) could not be reviewed** due to processing errors.`;
-        commentBody = commentBody
-            ? `${commentBody}\n\n---\n${failureNotice}`
-            : `## 🤖 AI Code Review\n\n${failureNotice}`;
+        if (failedCount > 0) {
+            const failureNotice = `⚠️ **${failedCount} file(s) could not be reviewed** due to processing errors.`;
+            commentBody = commentBody
+                ? `${commentBody}\n\n---\n${failureNotice}`
+                : `## 🤖 AI Code Review\n\n${failureNotice}`;
+        }
     }
 
     if (!commentBody) {

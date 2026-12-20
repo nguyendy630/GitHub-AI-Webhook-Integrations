@@ -67,7 +67,23 @@ describe("reviewWorker", () => {
         await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
 
         expect(mockShouldReviewFile).not.toHaveBeenCalled();
+        expect(mockFindExistingReviewComment).toHaveBeenCalledWith("me", "project", 2);
         expect(mockPostPRComment).not.toHaveBeenCalled();
+    });
+
+    it("updates the existing review comment when a later push has no reviewable files", async () => {
+        mockGetPRFiles.mockResolvedValue([{ filename: "README.md", patch: "+docs", additions: 1 }]);
+        mockShouldReviewFile.mockReturnValue(false);
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: "<!-- ai-code-review -->\nold findings" });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).toHaveBeenCalledWith(
+            "me",
+            "project",
+            2,
+            expect.stringContaining("No issues found in the latest review."),
+        );
     });
 
     it("posts successful reviews and reports per-file failures", async () => {
