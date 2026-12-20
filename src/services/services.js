@@ -353,6 +353,10 @@ class GithubService {
             }
         }
 
+        if (this.authenticatedLogin) {
+            return this.authenticatedLogin;
+        }
+
         const configuredLogin = typeof process.env.GH_BOT_LOGIN === "string"
             ? process.env.GH_BOT_LOGIN.trim()
             : "";

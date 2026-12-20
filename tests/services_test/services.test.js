@@ -304,6 +304,31 @@ describe("GithubService review comments", () => {
         expect(services.authenticatedLoginSource).toBe("github");
     });
 
+    it("keeps a login learned from this bot's comment when identity lookup fails", async () => {
+        services.authenticatedLogin = "review-bot[bot]";
+        services.authenticatedLoginSource = "comment";
+        octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+        octokit.issues.listComments.mockResolvedValue({
+            data: [
+                { id: 44, body: `${MARKER}\nold findings`, user: { login: "review-bot[bot]", type: "Bot" } },
+            ],
+        });
+        octokit.issues.updateComment.mockResolvedValue({
+            data: { id: 44, body: `${MARKER}\nNo issues`, user: { login: "review-bot[bot]", type: "Bot" } },
+        });
+
+        await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
+
+        expect(octokit.issues.updateComment).toHaveBeenCalledWith({
+            owner: "me",
+            repo: "project",
+            comment_id: 44,
+            body: `${MARKER}\nNo issues found in the latest review.`,
+        });
+        expect(octokit.issues.createComment).not.toHaveBeenCalled();
+        expect(services.authenticatedLogin).toBe("review-bot[bot]");
+    });
+
     it("paginates pull request files beyond the first page", async () => {
         const firstPage = Array.from({ length: 100 }, (_, index) => ({
             filename: `file-${index + 1}.js`,
