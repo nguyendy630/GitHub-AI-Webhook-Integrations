@@ -196,7 +196,24 @@ describe("GithubService review comments", () => {
         expect(octokit.issues.updateComment).not.toHaveBeenCalled();
     });
 
-    it("finds a Bot-authored marked comment when identity lookup fails", async () => {
+    it("does not update a foreign Bot comment when identity lookup fails", async () => {
+        octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+        octokit.issues.listComments.mockResolvedValue({
+            data: [
+                { id: 44, body: `${MARKER}\nold findings`, user: { login: "other-bot[bot]", type: "Bot" } },
+            ],
+        });
+
+        await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
+
+        expect(octokit.issues.createComment).toHaveBeenCalled();
+        expect(octokit.issues.updateComment).not.toHaveBeenCalled();
+        expect(octokit.issues.deleteComment).not.toHaveBeenCalled();
+    });
+
+    it("uses GH_BOT_LOGIN when GitHub identity lookup fails", async () => {
+        const originalLogin = process.env.GH_BOT_LOGIN;
+        process.env.GH_BOT_LOGIN = "review-bot[bot]";
         octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
         octokit.issues.listComments.mockResolvedValue({
             data: [
@@ -207,7 +224,15 @@ describe("GithubService review comments", () => {
             data: { id: 44, body: `${MARKER}\nNo issues`, user: { login: "review-bot[bot]", type: "Bot" } },
         });
 
-        await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
+        try {
+            await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
+        } finally {
+            if (originalLogin === undefined) {
+                delete process.env.GH_BOT_LOGIN;
+            } else {
+                process.env.GH_BOT_LOGIN = originalLogin;
+            }
+        }
 
         expect(octokit.issues.updateComment).toHaveBeenCalledWith({
             owner: "me",
@@ -216,7 +241,6 @@ describe("GithubService review comments", () => {
             body: `${MARKER}\nNo issues found in the latest review.`,
         });
         expect(octokit.issues.createComment).not.toHaveBeenCalled();
-        expect(octokit.issues.deleteComment).not.toHaveBeenCalled();
     });
 
     it("paginates pull request files beyond the first page", async () => {

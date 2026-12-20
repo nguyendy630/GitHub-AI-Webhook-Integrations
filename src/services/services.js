@@ -351,6 +351,14 @@ class GithubService {
             }
         }
 
+        const configuredLogin = typeof process.env.GH_BOT_LOGIN === "string"
+            ? process.env.GH_BOT_LOGIN.trim()
+            : "";
+        if (configuredLogin) {
+            this.authenticatedLogin = configuredLogin;
+            return configuredLogin;
+        }
+
         return null;
     }
 
@@ -376,16 +384,7 @@ class GithubService {
         }
 
         const login = comment.user && comment.user.login;
-        if (authenticatedLogin) {
-            return login === authenticatedLogin;
-        }
-
-        // GitHub App tokens often cannot call GET /user. In that case, only
-        // marked comments from a Bot author are treated as this service's own.
-        return Boolean(
-            comment.user &&
-            (comment.user.type === "Bot" || (typeof login === "string" && login.endsWith("[bot]"))),
-        );
+        return Boolean(authenticatedLogin && login === authenticatedLogin);
     }
 
     /**
