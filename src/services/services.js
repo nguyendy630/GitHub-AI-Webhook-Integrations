@@ -334,19 +334,24 @@ class GithubService {
      */
     async fetchAuthenticatedLogin() {
         const octokit = await this.getOctoKit();
-        try {
-            const { data } = await octokit.users.getAuthenticated();
-            const login = data && data.login ? data.login : null;
-            if (login) {
-                this.authenticatedLogin = login;
+
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+            try {
+                const { data } = await octokit.users.getAuthenticated();
+                const login = data && data.login ? data.login : null;
+                if (login) {
+                    this.authenticatedLogin = login;
+                }
+                return login;
+            } catch (error) {
+                logger.warn("Could not resolve authenticated GitHub user", {
+                    error: error.message,
+                    attempt,
+                });
             }
-            return login;
-        } catch (error) {
-            logger.warn("Could not resolve authenticated GitHub user", {
-                error: error.message,
-            });
-            return null;
         }
+
+        return null;
     }
 
     /**
@@ -371,7 +376,16 @@ class GithubService {
         }
 
         const login = comment.user && comment.user.login;
-        return Boolean(authenticatedLogin && login === authenticatedLogin);
+        if (authenticatedLogin) {
+            return login === authenticatedLogin;
+        }
+
+        // GitHub App tokens often cannot call GET /user. In that case, only
+        // marked comments from a Bot author are treated as this service's own.
+        return Boolean(
+            comment.user &&
+            (comment.user.type === "Bot" || (typeof login === "string" && login.endsWith("[bot]"))),
+        );
     }
 
     /**
@@ -458,21 +472,23 @@ class GithubService {
             kept = data;
         }
 
-        for (const extra of matches.slice(1)) {
-            try {
-                await octokit.issues.deleteComment({
-                    owner,
-                    repo,
-                    comment_id: extra.id,
-                });
-            } catch (error) {
-                logger.warn("Failed to delete duplicate AI review comment", {
-                    owner,
-                    repo,
-                    prNumber,
-                    commentId: extra.id,
-                    error: error.message,
-                });
+        if (this.authenticatedLogin) {
+            for (const extra of matches.slice(1)) {
+                try {
+                    await octokit.issues.deleteComment({
+                        owner,
+                        repo,
+                        comment_id: extra.id,
+                    });
+                } catch (error) {
+                    logger.warn("Failed to delete duplicate AI review comment", {
+                        owner,
+                        repo,
+                        prNumber,
+                        commentId: extra.id,
+                        error: error.message,
+                    });
+                }
             }
         }
 

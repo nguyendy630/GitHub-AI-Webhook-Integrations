@@ -159,9 +159,7 @@ describe("GithubService review comments", () => {
             .mockRejectedValueOnce(new Error("temporary GitHub error"))
             .mockResolvedValueOnce({ data: { login: "review-bot" } });
 
-        await expect(services.getAuthenticatedLogin()).resolves.toBeNull();
         await expect(services.getAuthenticatedLogin()).resolves.toBe("review-bot");
-
         expect(octokit.users.getAuthenticated).toHaveBeenCalledTimes(2);
     });
 
@@ -185,11 +183,10 @@ describe("GithubService review comments", () => {
         expect(octokit.users.getAuthenticated).toHaveBeenCalledTimes(1);
     });
 
-    it("does not treat another bot's marked comment as this service's review", async () => {
-        octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+    it("does not treat another user's marked comment as this service's review", async () => {
         octokit.issues.listComments.mockResolvedValue({
             data: [
-                { id: 9, body: `${MARKER}\nforeign review`, user: { login: "other-bot[bot]", type: "Bot" } },
+                { id: 9, body: `${MARKER}\nspoofed`, user: { login: "someone-else", type: "User" } },
             ],
         });
 
@@ -197,6 +194,28 @@ describe("GithubService review comments", () => {
 
         expect(octokit.issues.createComment).toHaveBeenCalled();
         expect(octokit.issues.updateComment).not.toHaveBeenCalled();
+    });
+
+    it("finds a Bot-authored marked comment when identity lookup fails", async () => {
+        octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+        octokit.issues.listComments.mockResolvedValue({
+            data: [
+                { id: 44, body: `${MARKER}\nold findings`, user: { login: "review-bot[bot]", type: "Bot" } },
+            ],
+        });
+        octokit.issues.updateComment.mockResolvedValue({
+            data: { id: 44, body: `${MARKER}\nNo issues`, user: { login: "review-bot[bot]", type: "Bot" } },
+        });
+
+        await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
+
+        expect(octokit.issues.updateComment).toHaveBeenCalledWith({
+            owner: "me",
+            repo: "project",
+            comment_id: 44,
+            body: `${MARKER}\nNo issues found in the latest review.`,
+        });
+        expect(octokit.issues.createComment).not.toHaveBeenCalled();
         expect(octokit.issues.deleteComment).not.toHaveBeenCalled();
     });
 
