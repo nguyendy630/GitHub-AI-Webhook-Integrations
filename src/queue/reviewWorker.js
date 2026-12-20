@@ -9,6 +9,7 @@ const AIReviewer = require("../services/aiReviewer");
 const aiReviewer = new AIReviewer();
 const { formatReviewsAsMarkdown } = require("../utils/commentFormatter");
 const MAX_COMMENT_LENGTH = 60000;
+const NO_ISSUES_COMMENT = "## 🤖 AI Code Review\n\nNo issues found in the latest review.";
 
 function validateJobData(data) {
     if (
@@ -94,8 +95,14 @@ async function processReview(job) {
     }
 
     if (!commentBody) {
-        logger.info("No issues found; PR comment not posted", { jobId: job.id, pr: prNumber, repo });
-        return;
+        const existingComment = await services.findExistingReviewComment(owner, repo, prNumber);
+        if (!existingComment) {
+            logger.info("No issues found; PR comment not posted", { jobId: job.id, pr: prNumber, repo });
+            return;
+        }
+
+        commentBody = NO_ISSUES_COMMENT;
+        logger.info("No issues found; updating existing review comment", { jobId: job.id, pr: prNumber, repo });
     }
 
     await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));

@@ -1,6 +1,7 @@
 const mockWorkerConstructor = jest.fn();
 const mockGetPRFiles = jest.fn();
 const mockPostPRComment = jest.fn();
+const mockFindExistingReviewComment = jest.fn();
 const mockAnalyzeDiff = jest.fn();
 const mockShouldReviewFile = jest.fn();
 const mockReviewCode = jest.fn();
@@ -13,7 +14,11 @@ jest.mock("bullmq", () => ({
     },
 }));
 jest.mock("../../src/queue/redisConnection", () => ({ connection: { host: "localhost", port: 6379 } }));
-jest.mock("../../src/services/services", () => ({ getPRFiles: mockGetPRFiles, postPRComment: mockPostPRComment }));
+jest.mock("../../src/services/services", () => ({
+    getPRFiles: mockGetPRFiles,
+    postPRComment: mockPostPRComment,
+    findExistingReviewComment: mockFindExistingReviewComment,
+}));
 jest.mock("../../src/services/diffParser", () => ({ analyzeDiff: mockAnalyzeDiff }));
 jest.mock("../../src/services/aiReviewer", () => jest.fn().mockImplementation(() => ({
     shouldReviewFile: mockShouldReviewFile,
@@ -36,6 +41,7 @@ describe("reviewWorker", () => {
         jest.clearAllMocks();
         mockShouldReviewFile.mockReturnValue(true);
         mockAnalyzeDiff.mockReturnValue({});
+        mockFindExistingReviewComment.mockResolvedValue(null);
     });
 
     it("configures concurrency and rate limiting on the Worker", () => {
@@ -89,7 +95,24 @@ describe("reviewWorker", () => {
 
         await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
 
+        expect(mockFindExistingReviewComment).toHaveBeenCalledWith("me", "project", 2);
         expect(mockPostPRComment).not.toHaveBeenCalled();
+    });
+
+    it("updates the existing review comment when a re-review finds no issues", async () => {
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "none" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("");
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: "<!-- ai-code-review -->\nold findings" });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).toHaveBeenCalledWith(
+            "me",
+            "project",
+            2,
+            expect.stringContaining("No issues found in the latest review."),
+        );
     });
 
     it("reports AI fallback reviews as failures", async () => {

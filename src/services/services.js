@@ -1,5 +1,8 @@
 const logger = require("../utils/logger");
 
+const REVIEW_COMMENT_MARKER = "<!-- ai-code-review -->";
+const COMMENTS_PER_PAGE = 100;
+
 /**
  * GithubService class provides methods to interact with GitHub API.
  */
@@ -232,7 +235,112 @@ class GithubService {
     }
 
     /**
-     * Posts a summary comment on a pull request (not an inline review comment).
+     * Ensures a review comment body includes the hidden marker used to find it later.
+     * @param {string} commentBody
+     * @returns {string}
+     */
+    withReviewMarker(commentBody) {
+        const body = typeof commentBody === "string" ? commentBody : "";
+        if (body.includes(REVIEW_COMMENT_MARKER)) {
+            return body;
+        }
+        return `${REVIEW_COMMENT_MARKER}\n${body}`;
+    }
+
+    /**
+     * Lists every issue comment on a pull request, following GitHub pagination.
+     * @param {string} owner
+     * @param {string} repo
+     * @param {number} prNumber
+     * @returns {Promise<Array<object>>}
+     */
+    async listPRComments(owner, repo, prNumber) {
+        const octokit = await this.getOctoKit();
+        const comments = [];
+        let page = 1;
+
+        while (true) {
+            const { data } = await octokit.issues.listComments({
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: COMMENTS_PER_PAGE,
+                page,
+            });
+
+            if (!Array.isArray(data) || data.length === 0) {
+                break;
+            }
+
+            comments.push(...data);
+
+            if (data.length < COMMENTS_PER_PAGE) {
+                break;
+            }
+
+            page += 1;
+        }
+
+        return comments;
+    }
+
+    /**
+     * Resolves the login of the authenticated GitHub user or app.
+     * @returns {Promise<string|null>}
+     */
+    async getAuthenticatedLogin() {
+        if (this.authenticatedLogin) {
+            return this.authenticatedLogin;
+        }
+
+        const octokit = await this.getOctoKit();
+        try {
+            const { data } = await octokit.users.getAuthenticated();
+            this.authenticatedLogin = data && data.login ? data.login : null;
+            return this.authenticatedLogin;
+        } catch (error) {
+            logger.warn("Could not resolve authenticated GitHub user", {
+                error: error.message,
+            });
+            return null;
+        }
+    }
+
+    /**
+     * Returns true when a comment is this bot's marked AI review comment.
+     * @param {object} comment
+     * @param {string|null} authenticatedLogin
+     * @returns {boolean}
+     */
+    isBotReviewComment(comment, authenticatedLogin) {
+        if (!comment || typeof comment.body !== "string" || !comment.body.includes(REVIEW_COMMENT_MARKER)) {
+            return false;
+        }
+
+        const login = comment.user && comment.user.login;
+        if (authenticatedLogin) {
+            return login === authenticatedLogin;
+        }
+
+        return Boolean(comment.user && comment.user.type === "Bot");
+    }
+
+    /**
+     * Finds the latest marked AI review comment authored by this bot.
+     * @param {string} owner
+     * @param {string} repo
+     * @param {number} prNumber
+     * @returns {Promise<object|null>}
+     */
+    async findExistingReviewComment(owner, repo, prNumber) {
+        const comments = await this.listPRComments(owner, repo, prNumber);
+        const authenticatedLogin = await this.getAuthenticatedLogin();
+        const matches = comments.filter((comment) => this.isBotReviewComment(comment, authenticatedLogin));
+        return matches.length ? matches[matches.length - 1] : null;
+    }
+
+    /**
+     * Posts a summary comment on a pull request, or updates the existing AI review comment.
      * @param {string} owner
      * @param {string} repo
      * @param {number} prNumber
@@ -241,14 +349,36 @@ class GithubService {
      */
     async postPRComment(owner, repo, prNumber, commentBody) {
         const octokit = await this.getOctoKit();
+        const body = this.withReviewMarker(commentBody);
+
         try {
+            const existing = await this.findExistingReviewComment(owner, repo, prNumber);
+
+            if (existing) {
+                logger.info("Updating existing PR review comment", {
+                    owner,
+                    repo,
+                    prNumber,
+                    commentId: existing.id,
+                });
+
+                const { data } = await octokit.issues.updateComment({
+                    owner,
+                    repo,
+                    comment_id: existing.id,
+                    body,
+                });
+
+                return data;
+            }
+
             logger.info("Posting PR comment", { owner, repo, prNumber });
 
             const { data } = await octokit.issues.createComment({
                 owner,
                 repo,
                 issue_number: prNumber,
-                body: commentBody,
+                body,
             });
 
             return data;
