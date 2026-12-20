@@ -2,6 +2,7 @@ const logger = require("../utils/logger");
 
 const REVIEW_COMMENT_MARKER = "<!-- ai-code-review -->";
 const COMMENTS_PER_PAGE = 100;
+const FILES_PER_PAGE = 100;
 
 /**
  * GithubService class provides methods to interact with GitHub API.
@@ -15,7 +16,7 @@ class GithubService {
 
         this.commentLocks = new Map();
         this.authenticatedLogin = null;
-        this.authenticatedLoginResolved = false;
+        this.authenticatedLoginPromise = null;
         logger.info("GitHub Service Initialized");
     }
 
@@ -84,24 +85,44 @@ class GithubService {
         try {
             logger.info("Fetching PR files", { owner, repo, prNumber });
 
-            const response = await octokit.rest.pulls.listFiles({
-                owner,
-                repo,
-                pull_number: prNumber, // ensure it's a number
-                per_page: 100,
-            });
+            const files = [];
+            let page = 1;
+            let status;
 
-            const { data, status, headers, url } = response;
+            while (true) {
+                const response = await octokit.rest.pulls.listFiles({
+                    owner,
+                    repo,
+                    pull_number: prNumber, // ensure it's a number
+                    per_page: FILES_PER_PAGE,
+                    page,
+                });
+
+                const { data } = response;
+                status = response.status;
+
+                if (!Array.isArray(data) || data.length === 0) {
+                    break;
+                }
+
+                files.push(...data);
+
+                if (data.length < FILES_PER_PAGE) {
+                    break;
+                }
+
+                page += 1;
+            }
 
             logger.info("PR Files received", {
                 owner,
                 repo,
                 prNumber,
-                fileCount: data.length,
+                fileCount: files.length,
                 status,
             });
 
-            return data.map((file) => ({
+            return files.map((file) => ({
                 filename: file.filename,
                 status: file.status,
                 additions: file.additions,
@@ -292,23 +313,50 @@ class GithubService {
      * @returns {Promise<string|null>}
      */
     async getAuthenticatedLogin() {
-        if (this.authenticatedLoginResolved) {
+        if (this.authenticatedLogin) {
             return this.authenticatedLogin;
         }
 
+        if (!this.authenticatedLoginPromise) {
+            this.authenticatedLoginPromise = this.fetchAuthenticatedLogin()
+                .finally(() => {
+                    this.authenticatedLoginPromise = null;
+                });
+        }
+
+        return this.authenticatedLoginPromise;
+    }
+
+    /**
+     * Fetches the authenticated login and caches only a successful result.
+     * Transient failures are retried on the next call.
+     * @returns {Promise<string|null>}
+     */
+    async fetchAuthenticatedLogin() {
         const octokit = await this.getOctoKit();
         try {
             const { data } = await octokit.users.getAuthenticated();
-            this.authenticatedLogin = data && data.login ? data.login : null;
+            const login = data && data.login ? data.login : null;
+            if (login) {
+                this.authenticatedLogin = login;
+            }
+            return login;
         } catch (error) {
             logger.warn("Could not resolve authenticated GitHub user", {
                 error: error.message,
             });
-            this.authenticatedLogin = null;
+            return null;
         }
+    }
 
-        this.authenticatedLoginResolved = true;
-        return this.authenticatedLogin;
+    /**
+     * Remembers the bot login from a comment the API just created or updated.
+     * @param {object} comment
+     */
+    rememberAuthenticatedLogin(comment) {
+        if (!this.authenticatedLogin && comment && comment.user && comment.user.login) {
+            this.authenticatedLogin = comment.user.login;
+        }
     }
 
     /**
@@ -323,11 +371,7 @@ class GithubService {
         }
 
         const login = comment.user && comment.user.login;
-        if (authenticatedLogin) {
-            return login === authenticatedLogin;
-        }
-
-        return Boolean(comment.user && comment.user.type === "Bot");
+        return Boolean(authenticatedLogin && login === authenticatedLogin);
     }
 
     /**
@@ -466,6 +510,7 @@ class GithubService {
                         body,
                     });
 
+                    this.rememberAuthenticatedLogin(data);
                     const reconciled = await this.reconcileReviewComments(owner, repo, prNumber, body, existing.id);
                     return reconciled && reconciled.id !== existing.id ? reconciled : data;
                 }
@@ -479,6 +524,7 @@ class GithubService {
                     body,
                 });
 
+                this.rememberAuthenticatedLogin(data);
                 const reconciled = await this.reconcileReviewComments(owner, repo, prNumber, body, data.id);
                 return reconciled && reconciled.id !== data.id ? reconciled : data;
             } catch (error) {

@@ -17,6 +17,11 @@ function createOctokitMock() {
         users: {
             getAuthenticated: jest.fn(),
         },
+        rest: {
+            pulls: {
+                listFiles: jest.fn(),
+            },
+        },
     };
 }
 
@@ -26,8 +31,8 @@ describe("GithubService review comments", () => {
     beforeEach(() => {
         octokit = createOctokitMock();
         services.octokit = octokit;
-        services.authenticatedLogin = undefined;
-        services.authenticatedLoginResolved = false;
+        services.authenticatedLogin = null;
+        services.authenticatedLoginPromise = null;
         octokit.users.getAuthenticated.mockResolvedValue({ data: { login: "review-bot" } });
         octokit.issues.listComments.mockResolvedValue({ data: [] });
         octokit.issues.createComment.mockResolvedValue({ data: { id: 11, body: "created" } });
@@ -149,12 +154,79 @@ describe("GithubService review comments", () => {
         expect(octokit.issues.createComment).not.toHaveBeenCalled();
     });
 
-    it("caches a failed authenticated-user lookup", async () => {
-        octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+    it("retries authenticated-user lookup after a transient failure", async () => {
+        octokit.users.getAuthenticated
+            .mockRejectedValueOnce(new Error("temporary GitHub error"))
+            .mockResolvedValueOnce({ data: { login: "review-bot" } });
 
         await expect(services.getAuthenticatedLogin()).resolves.toBeNull();
-        await expect(services.getAuthenticatedLogin()).resolves.toBeNull();
+        await expect(services.getAuthenticatedLogin()).resolves.toBe("review-bot");
 
+        expect(octokit.users.getAuthenticated).toHaveBeenCalledTimes(2);
+    });
+
+    it("shares one in-flight authenticated-user lookup", async () => {
+        let resolveLookup;
+        const lookupStarted = new Promise((resolve) => {
+            octokit.users.getAuthenticated.mockImplementation(() => {
+                resolve();
+                return new Promise((innerResolve) => {
+                    resolveLookup = innerResolve;
+                });
+            });
+        });
+
+        const first = services.getAuthenticatedLogin();
+        const second = services.getAuthenticatedLogin();
+        await lookupStarted;
+        resolveLookup({ data: { login: "review-bot" } });
+
+        await expect(Promise.all([first, second])).resolves.toEqual(["review-bot", "review-bot"]);
         expect(octokit.users.getAuthenticated).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not treat another bot's marked comment as this service's review", async () => {
+        octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+        octokit.issues.listComments.mockResolvedValue({
+            data: [
+                { id: 9, body: `${MARKER}\nforeign review`, user: { login: "other-bot[bot]", type: "Bot" } },
+            ],
+        });
+
+        await services.postPRComment("me", "project", 2, "fresh review");
+
+        expect(octokit.issues.createComment).toHaveBeenCalled();
+        expect(octokit.issues.updateComment).not.toHaveBeenCalled();
+        expect(octokit.issues.deleteComment).not.toHaveBeenCalled();
+    });
+
+    it("paginates pull request files beyond the first page", async () => {
+        const firstPage = Array.from({ length: 100 }, (_, index) => ({
+            filename: `file-${index + 1}.js`,
+            status: "modified",
+            additions: 1,
+            deletions: 0,
+            changes: 1,
+            patch: "+ok",
+        }));
+        octokit.rest.pulls.listFiles
+            .mockResolvedValueOnce({ data: firstPage, status: 200 })
+            .mockResolvedValueOnce({
+                data: [{
+                    filename: "later.js",
+                    status: "modified",
+                    additions: 1,
+                    deletions: 0,
+                    changes: 1,
+                    patch: "+later",
+                }],
+                status: 200,
+            });
+
+        const files = await services.getPRFiles("me", "project", 2);
+
+        expect(octokit.rest.pulls.listFiles).toHaveBeenCalledTimes(2);
+        expect(files).toHaveLength(101);
+        expect(files[100].filename).toBe("later.js");
     });
 });
