@@ -37,6 +37,9 @@ async function processReview(job) {
 
     logger.info("Processing review job", { jobId: job.id, owner, repo, prNumber });
 
+    const pullRequest = await services.getPullRequest(owner, repo, prNumber);
+    const reviewedHeadSha = pullRequest && pullRequest.headSha;
+
     // Phase 1: Fetch and filter files.
     const files = await services.getPRFiles(owner, repo, prNumber);
 
@@ -103,6 +106,20 @@ async function processReview(job) {
 
         commentBody = NO_ISSUES_COMMENT;
         logger.info("No issues found; updating existing review comment", { jobId: job.id, pr: prNumber, repo });
+    }
+
+    if (reviewedHeadSha) {
+        const latestPullRequest = await services.getPullRequest(owner, repo, prNumber);
+        if (!latestPullRequest || latestPullRequest.headSha !== reviewedHeadSha) {
+            logger.info("Skipping stale review comment", {
+                jobId: job.id,
+                pr: prNumber,
+                repo,
+                reviewedHeadSha,
+                currentHeadSha: latestPullRequest && latestPullRequest.headSha,
+            });
+            return;
+        }
     }
 
     await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));

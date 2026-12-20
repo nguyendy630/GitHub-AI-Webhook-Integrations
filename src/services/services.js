@@ -13,6 +13,7 @@ class GithubService {
             throw new Error("Github Token is required.");
         }
 
+        this.commentLocks = new Map();
         logger.info("GitHub Service Initialized");
     }
 
@@ -326,17 +327,106 @@ class GithubService {
     }
 
     /**
-     * Finds the latest marked AI review comment authored by this bot.
+     * Finds every marked AI review comment authored by this bot, oldest first.
+     * @param {string} owner
+     * @param {string} repo
+     * @param {number} prNumber
+     * @returns {Promise<Array<object>>}
+     */
+    async findBotReviewComments(owner, repo, prNumber) {
+        const comments = await this.listPRComments(owner, repo, prNumber);
+        const authenticatedLogin = await this.getAuthenticatedLogin();
+        return comments.filter((comment) => this.isBotReviewComment(comment, authenticatedLogin));
+    }
+
+    /**
+     * Finds the original marked AI review comment authored by this bot.
      * @param {string} owner
      * @param {string} repo
      * @param {number} prNumber
      * @returns {Promise<object|null>}
      */
     async findExistingReviewComment(owner, repo, prNumber) {
-        const comments = await this.listPRComments(owner, repo, prNumber);
-        const authenticatedLogin = await this.getAuthenticatedLogin();
-        const matches = comments.filter((comment) => this.isBotReviewComment(comment, authenticatedLogin));
-        return matches.length ? matches[matches.length - 1] : null;
+        const matches = await this.findBotReviewComments(owner, repo, prNumber);
+        return matches.length ? matches[0] : null;
+    }
+
+    /**
+     * Serializes comment writes for a single pull request in this process.
+     * @param {string} owner
+     * @param {string} repo
+     * @param {number} prNumber
+     * @param {Function} work
+     * @returns {Promise<*>}
+     */
+    async withPrCommentLock(owner, repo, prNumber, work) {
+        const key = `${owner}/${repo}#${prNumber}`;
+        const previous = this.commentLocks.get(key) || Promise.resolve();
+        let unlock;
+        const gate = new Promise((resolve) => {
+            unlock = resolve;
+        });
+        const chained = previous.then(() => gate);
+        this.commentLocks.set(key, chained);
+
+        await previous;
+        try {
+            return await work();
+        } finally {
+            unlock();
+            if (this.commentLocks.get(key) === chained) {
+                this.commentLocks.delete(key);
+            }
+        }
+    }
+
+    /**
+     * Keeps the oldest marked review comment and deletes later duplicates.
+     * @param {string} owner
+     * @param {string} repo
+     * @param {number} prNumber
+     * @param {string} body
+     * @param {number} writtenId
+     * @returns {Promise<object|null>}
+     */
+    async reconcileReviewComments(owner, repo, prNumber, body, writtenId) {
+        const octokit = await this.getOctoKit();
+        const matches = await this.findBotReviewComments(owner, repo, prNumber);
+        if (matches.length === 0) {
+            return null;
+        }
+
+        const keeper = matches[0];
+        let kept = keeper;
+        if (keeper.id !== writtenId) {
+            const { data } = await octokit.issues.updateComment({
+                owner,
+                repo,
+                comment_id: keeper.id,
+                body,
+            });
+            kept = data;
+        }
+
+        for (const extra of matches.slice(1)) {
+            try {
+                await octokit.issues.deleteComment({
+                    owner,
+                    repo,
+                    comment_id: extra.id,
+                });
+            } catch (error) {
+                logger.warn("Failed to delete duplicate AI review comment", {
+                    owner,
+                    repo,
+                    prNumber,
+                    commentId: extra.id,
+                    error: error.message,
+                });
+            }
+        }
+
+        return kept;
     }
 
     /**
@@ -351,43 +441,47 @@ class GithubService {
         const octokit = await this.getOctoKit();
         const body = this.withReviewMarker(commentBody);
 
-        try {
-            const existing = await this.findExistingReviewComment(owner, repo, prNumber);
+        return this.withPrCommentLock(owner, repo, prNumber, async () => {
+            try {
+                const existing = await this.findExistingReviewComment(owner, repo, prNumber);
 
-            if (existing) {
-                logger.info("Updating existing PR review comment", {
+                if (existing) {
+                    logger.info("Updating existing PR review comment", {
+                        owner,
+                        repo,
+                        prNumber,
+                        commentId: existing.id,
+                    });
+
+                    const { data } = await octokit.issues.updateComment({
+                        owner,
+                        repo,
+                        comment_id: existing.id,
+                        body,
+                    });
+
+                    const reconciled = await this.reconcileReviewComments(owner, repo, prNumber, body, existing.id);
+                    return reconciled && reconciled.id !== existing.id ? reconciled : data;
+                }
+
+                logger.info("Posting PR comment", { owner, repo, prNumber });
+
+                const { data } = await octokit.issues.createComment({
                     owner,
                     repo,
-                    prNumber,
-                    commentId: existing.id,
-                });
-
-                const { data } = await octokit.issues.updateComment({
-                    owner,
-                    repo,
-                    comment_id: existing.id,
+                    issue_number: prNumber,
                     body,
                 });
 
-                return data;
+                const reconciled = await this.reconcileReviewComments(owner, repo, prNumber, body, data.id);
+                return reconciled && reconciled.id !== data.id ? reconciled : data;
+            } catch (error) {
+                logger.error("Error posting PR comment", {
+                    error: error.message,
+                });
+                throw error;
             }
-
-            logger.info("Posting PR comment", { owner, repo, prNumber });
-
-            const { data } = await octokit.issues.createComment({
-                owner,
-                repo,
-                issue_number: prNumber,
-                body,
-            });
-
-            return data;
-        } catch (error) {
-            logger.error("Error posting PR comment", {
-                error: error.message,
-            });
-            throw error;
-        }
+        });
     }
 
     // @TODO

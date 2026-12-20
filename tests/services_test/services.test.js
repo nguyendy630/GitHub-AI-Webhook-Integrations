@@ -12,6 +12,7 @@ function createOctokitMock() {
             listComments: jest.fn(),
             createComment: jest.fn(),
             updateComment: jest.fn(),
+            deleteComment: jest.fn(),
         },
         users: {
             getAuthenticated: jest.fn(),
@@ -30,6 +31,8 @@ describe("GithubService review comments", () => {
         octokit.issues.listComments.mockResolvedValue({ data: [] });
         octokit.issues.createComment.mockResolvedValue({ data: { id: 11, body: "created" } });
         octokit.issues.updateComment.mockResolvedValue({ data: { id: 22, body: "updated" } });
+        octokit.issues.deleteComment.mockResolvedValue({});
+        services.commentLocks = new Map();
     });
 
     it("creates a marked comment when the PR has no existing AI review", async () => {
@@ -94,5 +97,54 @@ describe("GithubService review comments", () => {
 
         expect(octokit.issues.listComments).toHaveBeenCalledTimes(2);
         expect(existing).toMatchObject({ id: 150 });
+    });
+
+    it("serializes concurrent first reviews so only one comment is created", async () => {
+        const comments = [];
+        octokit.issues.listComments.mockImplementation(async () => ({ data: [...comments] }));
+        octokit.issues.createComment.mockImplementation(async ({ body }) => {
+            const created = { id: comments.length + 1, body, user: { login: "review-bot", type: "User" } };
+            comments.push(created);
+            return { data: created };
+        });
+        octokit.issues.updateComment.mockImplementation(async ({ comment_id: commentId, body }) => {
+            const comment = comments.find((item) => item.id === commentId);
+            comment.body = body;
+            return { data: comment };
+        });
+
+        await Promise.all([
+            services.postPRComment("me", "project", 2, "first review"),
+            services.postPRComment("me", "project", 2, "second review"),
+        ]);
+
+        expect(octokit.issues.createComment).toHaveBeenCalledTimes(1);
+        expect(octokit.issues.updateComment).toHaveBeenCalledTimes(1);
+        expect(comments).toHaveLength(1);
+        expect(comments[0].body).toBe(`${MARKER}\nsecond review`);
+    });
+
+    it("keeps the oldest marked comment and deletes duplicates", async () => {
+        octokit.issues.listComments.mockResolvedValue({
+            data: [
+                { id: 22, body: `${MARKER}\nold review`, user: { login: "review-bot", type: "User" } },
+                { id: 23, body: `${MARKER}\nduplicate review`, user: { login: "review-bot", type: "User" } },
+            ],
+        });
+
+        await services.postPRComment("me", "project", 2, "latest review");
+
+        expect(octokit.issues.updateComment).toHaveBeenCalledWith({
+            owner: "me",
+            repo: "project",
+            comment_id: 22,
+            body: `${MARKER}\nlatest review`,
+        });
+        expect(octokit.issues.deleteComment).toHaveBeenCalledWith({
+            owner: "me",
+            repo: "project",
+            comment_id: 23,
+        });
+        expect(octokit.issues.createComment).not.toHaveBeenCalled();
     });
 });

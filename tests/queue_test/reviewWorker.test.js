@@ -1,5 +1,6 @@
 const mockWorkerConstructor = jest.fn();
 const mockGetPRFiles = jest.fn();
+const mockGetPullRequest = jest.fn();
 const mockPostPRComment = jest.fn();
 const mockFindExistingReviewComment = jest.fn();
 const mockAnalyzeDiff = jest.fn();
@@ -16,6 +17,7 @@ jest.mock("bullmq", () => ({
 jest.mock("../../src/queue/redisConnection", () => ({ connection: { host: "localhost", port: 6379 } }));
 jest.mock("../../src/services/services", () => ({
     getPRFiles: mockGetPRFiles,
+    getPullRequest: mockGetPullRequest,
     postPRComment: mockPostPRComment,
     findExistingReviewComment: mockFindExistingReviewComment,
 }));
@@ -42,6 +44,7 @@ describe("reviewWorker", () => {
         mockShouldReviewFile.mockReturnValue(true);
         mockAnalyzeDiff.mockReturnValue({});
         mockFindExistingReviewComment.mockResolvedValue(null);
+        mockGetPullRequest.mockResolvedValue({ headSha: "sha-current" });
     });
 
     it("configures concurrency and rate limiting on the Worker", () => {
@@ -55,6 +58,7 @@ describe("reviewWorker", () => {
     it("rejects invalid job data before calling GitHub", async () => {
         await expect(processReview({ id: "1", data: { owner: "me" } })).rejects.toThrow("Invalid review job data");
         expect(mockGetPRFiles).not.toHaveBeenCalled();
+        expect(mockGetPullRequest).not.toHaveBeenCalled();
     });
 
     it("does not post when no valid files are selected", async () => {
@@ -145,5 +149,18 @@ describe("reviewWorker", () => {
         const postedBody = mockPostPRComment.mock.calls[0][3];
         expect(postedBody.length).toBeLessThanOrEqual(60000);
         expect(postedBody).toContain("Review truncated");
+    });
+
+    it("does not overwrite a newer review when the PR head moved", async () => {
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("stale review");
+        mockGetPullRequest
+            .mockResolvedValueOnce({ headSha: "sha-old" })
+            .mockResolvedValueOnce({ headSha: "sha-new" });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).not.toHaveBeenCalled();
     });
 });
