@@ -95,9 +95,10 @@ function commentSnapshotChanged(previousComment, latestComment) {
     if (previousComment && !latestComment) {
         return false;
     }
-    // Another job posted the first review comment while this one was running.
+    // A comment appeared after this job started, often because another job
+    // recreated a deleted review. Keep going so a current-SHA review can update it.
     if (!previousComment && latestComment) {
-        return true;
+        return false;
     }
     if (previousComment.id !== latestComment.id) {
         return true;

@@ -324,6 +324,19 @@ describe("reviewWorker", () => {
         expect(mockPostPRComment).toHaveBeenCalledWith("me", "project", 2, "completed review");
     });
 
+    it("updates a review comment that appeared after a deletion during processing", async () => {
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("newer review");
+        mockFindExistingReviewComment
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ id: 55, body: "<!-- ai-code-review -->\nrecreated", updated_at: "t2" });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).toHaveBeenCalledWith("me", "project", 2, "newer review");
+    });
+
     it("does not overwrite a review comment that changed during processing", async () => {
         mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
         mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
