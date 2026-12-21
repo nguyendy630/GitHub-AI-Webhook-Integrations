@@ -16,7 +16,7 @@ const SEVERITY_EMOJI_PATTERN = "🔴|🟡|🟢|⚪|❓";
  *
  * @returns {string} - Formatted markdown comment body, or empty string if no issues
  */
-function formatReviewsAsMarkdown(reviews) {
+function formatReviewsAsMarkdown(reviews, options = {}) {
     try {
         if (!Array.isArray(reviews) || reviews.length === 0) {
             logger.warn("No reviews provided to formatter");
@@ -54,7 +54,10 @@ function formatReviewsAsMarkdown(reviews) {
 
         // Always write a bot-owned envelope at the start so later parses do not
         // trust delimiter text that may appear in filenames or model output.
-        const payload = encodeFindingsPayload(collectOpenFindingsByFile(reviewsToShow));
+        const payload = encodeFindingsPayload({
+            headSha: typeof options.headSha === "string" ? options.headSha : null,
+            files: collectOpenFindingsByFile(reviewsToShow),
+        });
         return `${payload}\n${commentBody}`;
     } catch (error) {
         logger.error("Error formatting reviews as markdown", {
@@ -76,12 +79,47 @@ function parsePreviousFindings(commentBody) {
         return {};
     }
 
-    const payloadFindings = decodeFindingsPayload(commentBody);
-    if (payloadFindings) {
-        return payloadFindings;
+    const payload = decodeFindingsPayload(commentBody);
+    if (payload) {
+        return payload.files;
     }
 
     return parseFindingsFromMarkdown(commentBody);
+}
+
+/**
+ * Reads the head SHA recorded in a bot-owned review comment payload.
+ * @param {string} commentBody
+ * @returns {string|null}
+ */
+function parseReviewedHeadSha(commentBody) {
+    if (typeof commentBody !== "string" || !commentBody.trim()) {
+        return null;
+    }
+
+    const payload = decodeFindingsPayload(commentBody);
+    return payload && typeof payload.headSha === "string" && payload.headSha.trim()
+        ? payload.headSha.trim()
+        : null;
+}
+
+/**
+ * Adds a bot-owned payload with the reviewed head SHA to a comment body.
+ * @param {string} commentBody
+ * @param {string|null} headSha
+ * @returns {string}
+ */
+function withReviewedHeadSha(commentBody, headSha) {
+    const body = typeof commentBody === "string" ? commentBody : "";
+    if (decodeFindingsPayload(body)) {
+        return body;
+    }
+
+    const payload = encodeFindingsPayload({
+        headSha: typeof headSha === "string" ? headSha : null,
+        files: {},
+    });
+    return `${payload}\n${body}`;
 }
 
 /**
@@ -289,8 +327,8 @@ function collectOpenFindingsByFile(reviews) {
     return findingsByFile;
 }
 
-function encodeFindingsPayload(findingsByFile) {
-    const encoded = Buffer.from(JSON.stringify(findingsByFile), "utf8").toString("base64");
+function encodeFindingsPayload(payload) {
+    const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
     return `${FINDINGS_PAYLOAD_PREFIX}${encoded}${FINDINGS_PAYLOAD_SUFFIX}`;
 }
 
@@ -309,7 +347,7 @@ function decodeFindingsPayload(commentBody) {
     try {
         const json = Buffer.from(body.slice(from, end).trim(), "base64").toString("utf8");
         const parsed = JSON.parse(json);
-        return normalizeFindingsByFile(parsed);
+        return normalizeFindingsPayload(parsed);
     } catch (error) {
         logger.warn("Failed to decode previous review findings payload", {
             error: error.message,
@@ -325,6 +363,30 @@ function stripLeadingReviewMarker(commentBody) {
     }
 
     return body.slice(REVIEW_COMMENT_MARKER.length).trimStart();
+}
+
+function normalizeFindingsPayload(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return null;
+    }
+
+    if (value.files && typeof value.files === "object" && !Array.isArray(value.files)) {
+        const files = normalizeFindingsByFile(value.files);
+        if (!files) {
+            return null;
+        }
+        return {
+            headSha: typeof value.headSha === "string" && value.headSha.trim() ? value.headSha.trim() : null,
+            files,
+        };
+    }
+
+    const files = normalizeFindingsByFile(value);
+    if (!files) {
+        return null;
+    }
+
+    return { headSha: null, files };
 }
 
 function normalizeFindingsByFile(value) {
@@ -450,4 +512,6 @@ module.exports = {
     formatReviewsAsMarkdown,
     getSeverityEmoji,
     parsePreviousFindings,
+    parseReviewedHeadSha,
+    withReviewedHeadSha,
 };

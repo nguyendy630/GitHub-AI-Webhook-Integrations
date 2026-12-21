@@ -303,7 +303,6 @@ ${previousFindingsSection}            ## Output Format (IMPORTANT):
      */
     _resolvePreviousFindingResults(modelResults, previousFindings) {
         const statusById = new Map();
-        const statusByText = new Map();
 
         if (Array.isArray(modelResults)) {
             modelResults.forEach((item) => {
@@ -316,14 +315,11 @@ ${previousFindingsSection}            ## Output Format (IMPORTANT):
                 if (Number.isInteger(item.id)) {
                     statusById.set(item.id, item.status);
                 }
-                if (typeof item.text === "string" && item.text.trim()) {
-                    statusByText.set(item.text.trim(), item.status);
-                }
             });
         }
 
         return previousFindings.map((finding, index) => {
-            const status = statusById.get(index + 1) || statusByText.get(finding.text) || "still_present";
+            const status = statusById.get(index + 1) || "still_present";
             return { ...finding, status };
         });
     }
@@ -339,8 +335,8 @@ ${previousFindingsSection}            ## Output Format (IMPORTANT):
             return suggestions;
         }
 
-        const previousTexts = new Set(previousFindings.map((finding) => finding.text));
-        return suggestions.filter((suggestion) => !previousTexts.has(suggestion.text));
+        const previousTexts = new Set(previousFindings.map((finding) => this.normalizeFindingText(finding.text)));
+        return suggestions.filter((suggestion) => !previousTexts.has(this.normalizeFindingText(suggestion.text)));
     }
 
     /**
@@ -355,8 +351,17 @@ ${previousFindingsSection}            ## Output Format (IMPORTANT):
             return flags;
         }
 
-        const previousTexts = new Set(previousFindings.map((finding) => finding.text));
-        return flags.filter((flag) => !previousTexts.has(flag.trim()));
+        const previousTexts = new Set(previousFindings.map((finding) => this.normalizeFindingText(finding.text)));
+        return flags.filter((flag) => !previousTexts.has(this.normalizeFindingText(flag)));
+    }
+
+    /**
+     * Normalizes finding text so trivial rewording does not duplicate a still-open item.
+     * @param {string} text
+     * @returns {string}
+     */
+    normalizeFindingText(text) {
+        return typeof text === "string" ? text.trim().replace(/\s+/g, " ").toLowerCase() : "";
     }
 
     /**

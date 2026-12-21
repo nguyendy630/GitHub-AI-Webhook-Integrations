@@ -7,7 +7,12 @@ const diffParser = require("../services/diffParser");
 const AIReviewer = require("../services/aiReviewer");
 
 const aiReviewer = new AIReviewer();
-const { formatReviewsAsMarkdown, parsePreviousFindings } = require("../utils/commentFormatter");
+const {
+    formatReviewsAsMarkdown,
+    parsePreviousFindings,
+    parseReviewedHeadSha,
+    withReviewedHeadSha,
+} = require("../utils/commentFormatter");
 const MAX_COMMENT_LENGTH = 60000;
 const NO_ISSUES_COMMENT = "## 🤖 AI Code Review\n\nNo issues found in the latest review.";
 const prReviewLocks = new Map();
@@ -134,15 +139,21 @@ async function withPrReviewLock(owner, repo, prNumber, work) {
     }
 }
 
+function fileHasUsablePatch(file) {
+    return Boolean(file && typeof file.patch === "string" && file.patch.length > 0);
+}
+
+function findPrFile(files, filename) {
+    return files.find((file) => (
+        file && (file.filename === filename || file.previousFilename === filename)
+    )) || null;
+}
+
 async function processReview(job) {
     validateJobData(job && job.data);
     const { owner, repo, prNumber } = job.data;
-    return withPrReviewLock(owner, repo, prNumber, () => runReviewJob(job));
-}
 
-async function runReviewJob(job) {
-    const { owner, repo, prNumber } = job.data;
-
+    return withPrReviewLock(owner, repo, prNumber, async () => {
     logger.info("Processing review job", { jobId: job.id, owner, repo, prNumber });
 
     const pullRequest = await services.getPullRequest(owner, repo, prNumber);
@@ -224,8 +235,15 @@ async function runReviewJob(job) {
             return;
         }
 
-        if (!currentPrFilenames.has(filename)) {
-            reviews.push(buildFixedReview(filename, findings));
+        const currentFile = findPrFile(files, filename);
+        if (!currentPrFilenames.has(filename) || !fileHasUsablePatch(currentFile)) {
+            reviews.push(buildFixedReview(
+                filename,
+                findings,
+                currentFile
+                    ? "This file no longer has a reviewable patch."
+                    : "This file is no longer in the pull request.",
+            ));
             return;
         }
 
@@ -238,13 +256,13 @@ async function runReviewJob(job) {
 
     if (reviews.length > 0 || failedCount > 0) {
         // Phase 3: Format and post PR comment if issues found.
-        commentBody = formatReviewsAsMarkdown(reviews);
+        commentBody = formatReviewsAsMarkdown(reviews, { headSha: reviewedHeadSha });
 
         if (failedCount > 0) {
             const failureNotice = `⚠️ **${failedCount} file(s) could not be reviewed** due to processing errors.`;
             commentBody = commentBody
                 ? `${commentBody}\n\n---\n${failureNotice}`
-                : `## 🤖 AI Code Review\n\n${failureNotice}`;
+                : withReviewedHeadSha(`## 🤖 AI Code Review\n\n${failureNotice}`, reviewedHeadSha);
         }
     }
 
@@ -254,7 +272,7 @@ async function runReviewJob(job) {
             return;
         }
 
-        commentBody = NO_ISSUES_COMMENT;
+        commentBody = withReviewedHeadSha(NO_ISSUES_COMMENT, reviewedHeadSha);
         logger.info("No issues found; updating existing review comment", { jobId: job.id, pr: prNumber, repo });
     }
 
@@ -274,16 +292,29 @@ async function runReviewJob(job) {
 
     const latestComment = await services.findExistingReviewComment(owner, repo, prNumber);
     if (commentSnapshotChanged(existingComment, latestComment)) {
-        logger.info("Skipping review comment overwrite because a newer review was posted", {
-            jobId: job.id,
-            pr: prNumber,
-            repo,
-        });
-        return;
+        const latestHeadSha = parseReviewedHeadSha(latestComment && latestComment.body);
+        const currentHeadSha = reviewedHeadSha;
+        const canReplaceOlderComment = Boolean(
+            currentHeadSha &&
+            latestHeadSha &&
+            latestHeadSha !== currentHeadSha
+        );
+
+        if (!canReplaceOlderComment) {
+            logger.info("Skipping review comment overwrite because a newer review was posted", {
+                jobId: job.id,
+                pr: prNumber,
+                repo,
+                latestHeadSha,
+                reviewedHeadSha,
+            });
+            return;
+        }
     }
 
     await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));
     logger.info("PR comment posted successfully", { jobId: job.id, pr: prNumber, repo });
+    });
 }
 
 const worker = new Worker("pr-review", processReview, {

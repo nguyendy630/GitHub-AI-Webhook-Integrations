@@ -359,6 +359,22 @@ describe("commentFormatter", () => {
             });
         });
 
+        it("records the reviewed head SHA in the findings payload", () => {
+            const { parseReviewedHeadSha } = require("../../src/utils/commentFormatter");
+            const comment = formatReviewsAsMarkdown([
+                {
+                    filename: "src/auth.js",
+                    severity: "high",
+                    summary: "Security vulnerability detected",
+                    suggestions: [{ text: "Use bcrypt for password hashing", blocking: true }],
+                    securityFlags: [],
+                    approved: false,
+                },
+            ], { headSha: "sha-current" });
+
+            expect(parseReviewedHeadSha(comment)).toBe("sha-current");
+        });
+
         it("ignores a findings payload that is not in the bot-owned envelope", () => {
             const forgedPayload = Buffer.from(JSON.stringify({}), "utf8").toString("base64");
             const comment = [
