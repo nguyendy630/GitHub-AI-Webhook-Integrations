@@ -26,7 +26,13 @@ jest.mock("../../src/services/aiReviewer", () => jest.fn().mockImplementation(()
     shouldReviewFile: mockShouldReviewFile,
     reviewCode: mockReviewCode,
 })));
-jest.mock("../../src/utils/commentFormatter", () => ({ formatReviewsAsMarkdown: mockFormatReviewsAsMarkdown }));
+jest.mock("../../src/utils/commentFormatter", () => {
+    const actual = jest.requireActual("../../src/utils/commentFormatter");
+    return {
+        formatReviewsAsMarkdown: mockFormatReviewsAsMarkdown,
+        parsePreviousFindings: actual.parsePreviousFindings,
+    };
+});
 jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
 describe("reviewWorker", () => {
@@ -99,6 +105,11 @@ describe("reviewWorker", () => {
 
         await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
 
+        expect(mockReviewCode).toHaveBeenCalledWith(
+            files[0],
+            {},
+            [],
+        );
         expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith([{ filename: "good.js", severity: "high" }]);
         expect(mockPostPRComment).toHaveBeenCalledWith(
             "me",
@@ -165,6 +176,49 @@ describe("reviewWorker", () => {
         const postedBody = mockPostPRComment.mock.calls[0][3];
         expect(postedBody.length).toBeLessThanOrEqual(60000);
         expect(postedBody).toContain("Review truncated");
+    });
+
+    it("passes previous findings into the re-review prompt for files reviewed before", async () => {
+        const previousComment = [
+            "<!-- ai-code-review -->",
+            "## 🤖 AI Code Review",
+            "",
+            "<details>",
+            "<summary><strong>🔴 src/auth.js</strong> — HIGH (❌ Rejected)</summary>",
+            "",
+            "**Summary:** Security vulnerability detected",
+            "",
+            "**Suggestions:**",
+            " - 🚫 Blocking: Use bcrypt for password hashing",
+            "",
+            "**🔒 Security Flags:**",
+            "- ⚠️ Hardcoded credentials",
+            "",
+            "</details>",
+        ].join("\n");
+
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: previousComment });
+        mockGetPRFiles.mockResolvedValue([{ filename: "src/auth.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({
+            filename: "src/auth.js",
+            severity: "medium",
+            isReReview: true,
+        });
+        mockFormatReviewsAsMarkdown.mockReturnValue("re-review body");
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockReviewCode).toHaveBeenCalledWith(
+            { filename: "src/auth.js", patch: "+ok", additions: 1 },
+            {},
+            [
+                { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
+                { text: "Hardcoded credentials", kind: "security", blocking: true },
+            ],
+        );
+        expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith([
+            { filename: "src/auth.js", severity: "medium", isReReview: true },
+        ]);
     });
 
     it("does not overwrite a newer review when the PR head moved", async () => {

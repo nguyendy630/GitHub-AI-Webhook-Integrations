@@ -7,7 +7,7 @@ const diffParser = require("../services/diffParser");
 const AIReviewer = require("../services/aiReviewer");
 
 const aiReviewer = new AIReviewer();
-const { formatReviewsAsMarkdown } = require("../utils/commentFormatter");
+const { formatReviewsAsMarkdown, parsePreviousFindings } = require("../utils/commentFormatter");
 const MAX_COMMENT_LENGTH = 60000;
 const NO_ISSUES_COMMENT = "## 🤖 AI Code Review\n\nNo issues found in the latest review.";
 
@@ -20,6 +20,20 @@ function validateJobData(data) {
     ) {
         throw new Error("Invalid review job data: owner, repo, and a positive integer prNumber are required.");
     }
+}
+
+function buildStillOpenReview(filename, findings, summary) {
+    return {
+        filename,
+        severity: "none",
+        summary: summary || "Review could not be generated for this file.",
+        suggestions: [],
+        securityFlags: [],
+        approved: false,
+        isReReview: true,
+        fixedFindings: [],
+        stillOpenFindings: findings,
+    };
 }
 
 function limitCommentLength(commentBody) {
@@ -39,6 +53,8 @@ async function processReview(job) {
 
     const pullRequest = await services.getPullRequest(owner, repo, prNumber);
     const reviewedHeadSha = pullRequest && pullRequest.headSha;
+    const existingComment = await services.findExistingReviewComment(owner, repo, prNumber);
+    const previousFindingsByFile = parsePreviousFindings(existingComment && existingComment.body);
 
     // Phase 1: Fetch and filter files.
     const files = await services.getPRFiles(owner, repo, prNumber);
@@ -64,6 +80,8 @@ async function processReview(job) {
     });
 
     let commentBody = "";
+    const reviews = [];
+    let failedCount = 0;
 
     if (filesToReview.length === 0) {
         logger.info("No files eligible for review", { jobId: job.id, pr: prNumber, repo });
@@ -71,22 +89,47 @@ async function processReview(job) {
         // Phase 2: Analyze and review each file in parallel.
         const reviewPromises = filesToReview.map(async (file) => {
             const analysis = diffParser.analyzeDiff(file.patch, file.filename);
-            return aiReviewer.reviewCode(file, analysis);
+            const previousFindings = previousFindingsByFile[file.filename] || [];
+            return aiReviewer.reviewCode(file, analysis, previousFindings);
         });
 
         const results = await Promise.allSettled(reviewPromises);
-        const reviews = results
-            .filter(result => result.status === "fulfilled" && !result.value.reviewFailed)
-            .map(result => result.value);
-        const failedCount = results.length - reviews.length;
+
+        results.forEach((result, index) => {
+            const file = filesToReview[index];
+            const previousFindings = previousFindingsByFile[file.filename] || [];
+
+            if (result.status === "fulfilled" && result.value && !result.value.reviewFailed) {
+                reviews.push(result.value);
+                return;
+            }
+
+            failedCount += 1;
+            if (previousFindings.length > 0) {
+                reviews.push(buildStillOpenReview(file.filename, previousFindings));
+            }
+        });
 
         logger.info("Reviews completed", {
             jobId: job.id,
             total: filesToReview.length,
-            succeeded: reviews.length,
+            succeeded: filesToReview.length - failedCount,
             failed: failedCount,
         });
+    }
 
+    const reviewedFilenames = new Set(filesToReview.map((file) => file.filename));
+    Object.entries(previousFindingsByFile).forEach(([filename, findings]) => {
+        if (!reviewedFilenames.has(filename) && Array.isArray(findings) && findings.length > 0) {
+            reviews.push(buildStillOpenReview(
+                filename,
+                findings,
+                "This file was not re-reviewed; previous findings remain open.",
+            ));
+        }
+    });
+
+    if (reviews.length > 0 || failedCount > 0) {
         // Phase 3: Format and post PR comment if issues found.
         commentBody = formatReviewsAsMarkdown(reviews);
 
@@ -99,7 +142,6 @@ async function processReview(job) {
     }
 
     if (!commentBody) {
-        const existingComment = await services.findExistingReviewComment(owner, repo, prNumber);
         if (!existingComment) {
             logger.info("No issues found; PR comment not posted", { jobId: job.id, pr: prNumber, repo });
             return;

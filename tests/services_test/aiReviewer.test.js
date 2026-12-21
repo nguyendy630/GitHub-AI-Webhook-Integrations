@@ -7,6 +7,42 @@ afterAll(() => {
     process.env.OPENAI_API_KEY = originalApiKey;
 });
 
+describe("AIReviewer.buildReviewPrompt", () => {
+    let reviewer;
+    const file = { filename: "src/auth.js", patch: "+hashPassword()" };
+    const analysis = { addedLines: ["hashPassword()"], deletedLines: [], language: "javascript" };
+
+    beforeEach(() => {
+        reviewer = new AIReviewer();
+    });
+
+    it("omits previous findings on a first review prompt", () => {
+        const prompt = reviewer.buildReviewPrompt(file, analysis);
+
+        expect(prompt).toContain("## File:");
+        expect(prompt).toContain("src/auth.js");
+        expect(prompt).toContain("## Output Format (IMPORTANT):");
+        expect(prompt).not.toContain("## Previous findings:");
+        expect(prompt).not.toContain("still_present");
+        expect(prompt).toContain('"suggestions":');
+        expect(prompt).not.toContain('"previousFindings":');
+    });
+
+    it("includes previous findings and re-review instructions when they exist", () => {
+        const prompt = reviewer.buildReviewPrompt(file, analysis, [
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
+            { text: "Hardcoded credentials", kind: "security", blocking: true },
+        ]);
+
+        expect(prompt).toContain("## Previous findings:");
+        expect(prompt).toContain("1. [suggestion, blocking] Use bcrypt for password hashing");
+        expect(prompt).toContain("2. [security, blocking] Hardcoded credentials");
+        expect(prompt).toContain('Mark every previous finding as "fixed" or "still_present".');
+        expect(prompt).toContain('"previousFindings":');
+        expect(prompt).toContain('"status": "fixed" | "still_present"');
+    });
+});
+
 describe("AIReviewer.parseReview", () => {
     let reviewer;
 
@@ -94,6 +130,68 @@ describe("AIReviewer.parseReview", () => {
         const result = reviewer.parseReview(raw, "src/incomplete.js");
 
         expect(result.severity).toBe("none");
+        expect(result.approved).toBe(false);
+    });
+
+    it("does not attach re-review fields when previous findings are absent", () => {
+        const raw = JSON.stringify({
+            severity: "low",
+            summary: "Minor style nit",
+            suggestions: [{ text: "Use const instead of let", blocking: false }],
+        });
+
+        const result = reviewer.parseReview(raw, "src/utils.js");
+
+        expect(result.isReReview).toBeUndefined();
+        expect(result.fixedFindings).toBeUndefined();
+        expect(result.stillOpenFindings).toBeUndefined();
+    });
+
+    it("splits previous findings into fixed and still-open results", () => {
+        const previousFindings = [
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
+            { text: "Add input validation", kind: "suggestion", blocking: false },
+        ];
+        const raw = JSON.stringify({
+            severity: "medium",
+            summary: "One issue remains",
+            suggestions: [{ text: "Extract the helper", blocking: false }],
+            securityFlags: [],
+            previousFindings: [
+                { id: 1, status: "fixed" },
+                { id: 2, status: "still_present" },
+            ],
+        });
+
+        const result = reviewer.parseReview(raw, "src/auth.js", previousFindings);
+
+        expect(result.isReReview).toBe(true);
+        expect(result.fixedFindings).toEqual([
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true, status: "fixed" },
+        ]);
+        expect(result.stillOpenFindings).toEqual([
+            { text: "Add input validation", kind: "suggestion", blocking: false, status: "still_present" },
+        ]);
+        expect(result.suggestions).toEqual([{ text: "Extract the helper", blocking: false }]);
+        expect(result.approved).toBe(true);
+    });
+
+    it("keeps unmentioned previous findings open and unapproved when they were blocking", () => {
+        const previousFindings = [
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
+        ];
+        const raw = JSON.stringify({
+            severity: "low",
+            summary: "Looks better",
+            suggestions: [],
+            previousFindings: [],
+        });
+
+        const result = reviewer.parseReview(raw, "src/auth.js", previousFindings);
+
+        expect(result.stillOpenFindings).toEqual([
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true, status: "still_present" },
+        ]);
         expect(result.approved).toBe(false);
     });
 });

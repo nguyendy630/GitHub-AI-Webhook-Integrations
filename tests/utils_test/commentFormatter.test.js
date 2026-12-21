@@ -1,4 +1,4 @@
-const { formatReviewsAsMarkdown, getSeverityEmoji } = require("../../src/utils/commentFormatter");
+const { formatReviewsAsMarkdown, getSeverityEmoji, parsePreviousFindings } = require("../../src/utils/commentFormatter");
 
 describe("commentFormatter", () => {
     describe("formatReviewsAsMarkdown", () => {
@@ -195,6 +195,140 @@ describe("commentFormatter", () => {
             expect(result).toContain("Issue");
             expect(result).not.toContain("**Suggestions:**");
             expect(result).not.toContain("**🔒 Security Flags:**");
+        });
+
+        it("keeps the first-review comment free of re-review sections", () => {
+            const reviews = [
+                {
+                    filename: "src/auth.js",
+                    severity: "high",
+                    summary: "Security vulnerability detected",
+                    suggestions: [{ text: "Use bcrypt for password hashing", blocking: true }],
+                    securityFlags: ["Hardcoded credentials"],
+                    approved: false,
+                },
+            ];
+            const result = formatReviewsAsMarkdown(reviews);
+
+            expect(result.startsWith("## 🤖 AI Code Review")).toBe(true);
+            expect(result).toContain("Found **1** file(s) with issues:");
+            expect(result).not.toContain("Fixed since last review");
+            expect(result).not.toContain("Still open");
+            expect(result).not.toContain("New findings");
+            expect(result).not.toContain("ai-review-findings");
+        });
+
+        it("separates fixed, still-open, and new findings on a re-review", () => {
+            const reviews = [
+                {
+                    filename: "src/auth.js",
+                    severity: "medium",
+                    summary: "Password hashing is fixed, validation is not",
+                    suggestions: [{ text: "Extract the helper", blocking: false }],
+                    securityFlags: ["Token logged in plaintext"],
+                    approved: false,
+                    isReReview: true,
+                    fixedFindings: [
+                        { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true, status: "fixed" },
+                    ],
+                    stillOpenFindings: [
+                        { text: "Add input validation", kind: "suggestion", blocking: true, status: "still_present" },
+                    ],
+                },
+            ];
+            const result = formatReviewsAsMarkdown(reviews);
+
+            expect(result).toContain("**Fixed since last review:**");
+            expect(result).toContain("Use bcrypt for password hashing");
+            expect(result).toContain("**Still open:**");
+            expect(result).toContain("Add input validation");
+            expect(result).toContain("**New findings:**");
+            expect(result).toContain("Extract the helper");
+            expect(result).toContain("Token logged in plaintext");
+            expect(result).toContain("ai-review-findings");
+        });
+
+        it("shows fixed findings even when the re-review has no remaining issues", () => {
+            const reviews = [
+                {
+                    filename: "src/auth.js",
+                    severity: "none",
+                    summary: "Previous issues were fixed",
+                    suggestions: [],
+                    securityFlags: [],
+                    approved: true,
+                    isReReview: true,
+                    fixedFindings: [
+                        { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true, status: "fixed" },
+                    ],
+                    stillOpenFindings: [],
+                },
+            ];
+            const result = formatReviewsAsMarkdown(reviews);
+
+            expect(result).toContain("**Fixed since last review:**");
+            expect(result).toContain("Use bcrypt for password hashing");
+            expect(result).toContain("No remaining issues after re-checking previous findings.");
+            expect(result).not.toContain("**Still open:**");
+            expect(result).not.toContain("**New findings:**");
+        });
+    });
+
+    describe("parsePreviousFindings", () => {
+        it("returns an empty object when the comment is missing", () => {
+            expect(parsePreviousFindings(null)).toEqual({});
+            expect(parsePreviousFindings("")).toEqual({});
+        });
+
+        it("parses findings from a first-review markdown comment", () => {
+            const comment = formatReviewsAsMarkdown([
+                {
+                    filename: "src/auth.js",
+                    severity: "high",
+                    summary: "Security vulnerability detected",
+                    suggestions: [
+                        { text: "Use bcrypt for password hashing", blocking: true },
+                        { text: "Add input validation", blocking: false },
+                    ],
+                    securityFlags: ["Hardcoded credentials"],
+                    approved: false,
+                },
+            ]);
+
+            expect(parsePreviousFindings(`<!-- ai-code-review -->\n${comment}`)).toEqual({
+                "src/auth.js": [
+                    { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
+                    { text: "Add input validation", kind: "suggestion", blocking: false },
+                    { text: "Hardcoded credentials", kind: "security", blocking: true },
+                ],
+            });
+        });
+
+        it("parses remaining findings from a re-review comment payload", () => {
+            const comment = formatReviewsAsMarkdown([
+                {
+                    filename: "src/auth.js",
+                    severity: "medium",
+                    summary: "Validation still missing",
+                    suggestions: [{ text: "Extract the helper", blocking: false }],
+                    securityFlags: [],
+                    approved: false,
+                    isReReview: true,
+                    fixedFindings: [
+                        { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true, status: "fixed" },
+                    ],
+                    stillOpenFindings: [
+                        { text: "Add input validation", kind: "suggestion", blocking: true, status: "still_present" },
+                    ],
+                },
+            ]);
+
+            expect(parsePreviousFindings(comment)).toEqual({
+                "src/auth.js": [
+                    { text: "Add input validation", kind: "suggestion", blocking: true },
+                    { text: "Extract the helper", kind: "suggestion", blocking: false },
+                ],
+            });
         });
     });
 
