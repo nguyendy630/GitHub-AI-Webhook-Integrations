@@ -144,159 +144,162 @@ async function processReview(job) {
     const { owner, repo, prNumber } = job.data;
 
     return withPrReviewLock(owner, repo, prNumber, async () => {
-    logger.info("Processing review job", { jobId: job.id, owner, repo, prNumber });
+        logger.info("Processing review job", { jobId: job.id, owner, repo, prNumber });
 
-    const pullRequest = await services.getPullRequest(owner, repo, prNumber);
-    const reviewedHeadSha = pullRequest && pullRequest.headSha;
-    const existingComment = await services.findExistingReviewComment(owner, repo, prNumber);
-    const previousFindingsByFile = parsePreviousFindings(existingComment && existingComment.body);
+        const pullRequest = await services.getPullRequest(owner, repo, prNumber);
+        const reviewedHeadSha = pullRequest && pullRequest.headSha;
+        const existingComment = await services.findExistingReviewComment(owner, repo, prNumber);
+        const previousFindingsByFile = parsePreviousFindings(existingComment && existingComment.body);
 
-    // Phase 1: Fetch and filter files.
-    const files = await services.getPRFiles(owner, repo, prNumber);
+        // Phase 1: Fetch and filter files.
+        const files = await services.getPRFiles(owner, repo, prNumber);
 
-    if (!Array.isArray(files)) {
-        throw new Error("GitHub returned an invalid PR files response.");
-    }
+        if (!Array.isArray(files)) {
+            throw new Error("GitHub returned an invalid PR files response.");
+        }
 
-    const validFiles = files.filter(file => (
-        file &&
-        typeof file.filename === "string" && file.filename.trim() &&
-        typeof file.patch === "string" && file.patch.length > 0
-    ));
-    const filesToReview = validFiles.filter(file => (
-        aiReviewer.shouldReviewFile(file) || fileHasPreviousFindings(previousFindingsByFile, file)
-    ));
+        const validFiles = files.filter(file => (
+            file &&
+            typeof file.filename === "string" && file.filename.trim() &&
+            typeof file.patch === "string" && file.patch.length > 0
+        ));
+        const filesToReview = validFiles.filter(file => (
+            aiReviewer.shouldReviewFile(file) || fileHasPreviousFindings(previousFindingsByFile, file)
+        ));
 
-    logger.info("Files selected for review", {
-        jobId: job.id,
-        pr: prNumber,
-        repo,
-        total: files.length,
-        toReview: filesToReview.length,
-        skippedInvalid: files.length - validFiles.length,
-    });
-
-    let commentBody = "";
-    const reviews = [];
-    let failedCount = 0;
-
-    if (filesToReview.length === 0) {
-        logger.info("No files eligible for review", { jobId: job.id, pr: prNumber, repo });
-    } else {
-        // Phase 2: Analyze and review each file in parallel.
-        const reviewPromises = filesToReview.map(async (file) => {
-            const analysis = diffParser.analyzeDiff(file.patch, file.filename);
-            const previousFindings = getPreviousFindingsForFile(previousFindingsByFile, file);
-            return aiReviewer.reviewCode(file, analysis, previousFindings);
+        logger.info("Files selected for review", {
+            jobId: job.id,
+            pr: prNumber,
+            repo,
+            total: files.length,
+            toReview: filesToReview.length,
+            skippedInvalid: files.length - validFiles.length,
         });
 
-        const results = await Promise.allSettled(reviewPromises);
+        let commentBody = "";
+        const reviews = [];
+        let failedCount = 0;
 
-        results.forEach((result, index) => {
-            const file = filesToReview[index];
-            const previousFindings = getPreviousFindingsForFile(previousFindingsByFile, file);
+        if (filesToReview.length === 0) {
+            logger.info("No files eligible for review", { jobId: job.id, pr: prNumber, repo });
+        } else {
+            // Phase 2: Analyze and review each file in parallel.
+            const reviewPromises = filesToReview.map(async (file) => {
+                const analysis = diffParser.analyzeDiff(file.patch, file.filename);
+                const previousFindings = getPreviousFindingsForFile(previousFindingsByFile, file);
+                return aiReviewer.reviewCode(file, analysis, previousFindings);
+            });
 
-            if (result.status === "fulfilled" && result.value && !result.value.reviewFailed) {
-                reviews.push(result.value);
+            const results = await Promise.allSettled(reviewPromises);
+
+            results.forEach((result, index) => {
+                const file = filesToReview[index];
+                const previousFindings = getPreviousFindingsForFile(previousFindingsByFile, file);
+
+                if (result.status === "fulfilled" && result.value && !result.value.reviewFailed) {
+                    reviews.push(result.value);
+                    return;
+                }
+
+                failedCount += 1;
+                if (previousFindings.length > 0) {
+                    reviews.push(buildStillOpenReview(file.filename, previousFindings));
+                }
+            });
+
+            logger.info("Reviews completed", {
+                jobId: job.id,
+                total: filesToReview.length,
+                succeeded: filesToReview.length - failedCount,
+                failed: failedCount,
+            });
+        }
+
+        const reviewedFilenames = new Set();
+        filesToReview.forEach((file) => markReviewedFilenames(reviewedFilenames, file));
+        const currentPrFilenames = new Set();
+        files.forEach((file) => markReviewedFilenames(currentPrFilenames, file));
+
+        Object.entries(previousFindingsByFile).forEach(([filename, findings]) => {
+            if (reviewedFilenames.has(filename) || !Array.isArray(findings) || findings.length === 0) {
                 return;
             }
 
-            failedCount += 1;
-            if (previousFindings.length > 0) {
-                reviews.push(buildStillOpenReview(file.filename, previousFindings));
+            if (!currentPrFilenames.has(filename)) {
+                reviews.push(buildFixedReview(filename, findings));
+                return;
             }
+
+            reviews.push(buildStillOpenReview(
+                filename,
+                findings,
+                "This file was not re-reviewed; previous findings remain open.",
+            ));
         });
 
-        logger.info("Reviews completed", {
-            jobId: job.id,
-            total: filesToReview.length,
-            succeeded: filesToReview.length - failedCount,
-            failed: failedCount,
-        });
-    }
+        if (reviews.length > 0 || failedCount > 0) {
+            // Phase 3: Format and post PR comment if issues found.
+            commentBody = formatReviewsAsMarkdown(reviews, { headSha: reviewedHeadSha });
 
-    const reviewedFilenames = new Set();
-    filesToReview.forEach((file) => markReviewedFilenames(reviewedFilenames, file));
-    const currentPrFilenames = new Set();
-    files.forEach((file) => markReviewedFilenames(currentPrFilenames, file));
-
-    Object.entries(previousFindingsByFile).forEach(([filename, findings]) => {
-        if (reviewedFilenames.has(filename) || !Array.isArray(findings) || findings.length === 0) {
-            return;
+            if (failedCount > 0) {
+                const failureNotice = `⚠️ **${failedCount} file(s) could not be reviewed** due to processing errors.`;
+                commentBody = commentBody
+                    ? `${commentBody}\n\n---\n${failureNotice}`
+                    : withReviewedHeadSha(`## 🤖 AI Code Review\n\n${failureNotice}`, reviewedHeadSha);
+            }
         }
 
-        if (!currentPrFilenames.has(filename)) {
-            reviews.push(buildFixedReview(filename, findings));
-            return;
+        if (!commentBody) {
+            if (!existingComment) {
+                logger.info("No issues found; PR comment not posted", { jobId: job.id, pr: prNumber, repo });
+                return;
+            }
+
+            commentBody = withReviewedHeadSha(NO_ISSUES_COMMENT, reviewedHeadSha);
+            logger.info("No issues found; updating existing review comment", { jobId: job.id, pr: prNumber, repo });
         }
 
-        reviews.push(buildStillOpenReview(
-            filename,
-            findings,
-            "This file was not re-reviewed; previous findings remain open.",
-        ));
-    });
-
-    if (reviews.length > 0 || failedCount > 0) {
-        // Phase 3: Format and post PR comment if issues found.
-        commentBody = formatReviewsAsMarkdown(reviews, { headSha: reviewedHeadSha });
-
-        if (failedCount > 0) {
-            const failureNotice = `⚠️ **${failedCount} file(s) could not be reviewed** due to processing errors.`;
-            commentBody = commentBody
-                ? `${commentBody}\n\n---\n${failureNotice}`
-                : withReviewedHeadSha(`## 🤖 AI Code Review\n\n${failureNotice}`, reviewedHeadSha);
-        }
-    }
-
-    if (!commentBody) {
-        if (!existingComment) {
-            logger.info("No issues found; PR comment not posted", { jobId: job.id, pr: prNumber, repo });
-            return;
+        if (reviewedHeadSha) {
+            const latestPullRequest = await services.getPullRequest(owner, repo, prNumber);
+            if (!latestPullRequest || latestPullRequest.headSha !== reviewedHeadSha) {
+                logger.info("Skipping stale review comment", {
+                    jobId: job.id,
+                    pr: prNumber,
+                    repo,
+                    reviewedHeadSha,
+                    currentHeadSha: latestPullRequest && latestPullRequest.headSha,
+                });
+                return;
+            }
         }
 
-        commentBody = withReviewedHeadSha(NO_ISSUES_COMMENT, reviewedHeadSha);
-        logger.info("No issues found; updating existing review comment", { jobId: job.id, pr: prNumber, repo });
-    }
+        const latestComment = await services.findExistingReviewComment(owner, repo, prNumber);
+        if (commentSnapshotChanged(existingComment, latestComment)) {
+            const latestHeadSha = parseReviewedHeadSha(latestComment && latestComment.body);
+            const headNow = await services.getPullRequest(owner, repo, prNumber);
+            const currentHeadSha = headNow && headNow.headSha;
+            const canReplaceOlderComment = Boolean(
+                reviewedHeadSha &&
+                currentHeadSha === reviewedHeadSha &&
+                latestHeadSha &&
+                latestHeadSha !== currentHeadSha
+            );
 
-    if (reviewedHeadSha) {
-        const latestPullRequest = await services.getPullRequest(owner, repo, prNumber);
-        if (!latestPullRequest || latestPullRequest.headSha !== reviewedHeadSha) {
-            logger.info("Skipping stale review comment", {
-                jobId: job.id,
-                pr: prNumber,
-                repo,
-                reviewedHeadSha,
-                currentHeadSha: latestPullRequest && latestPullRequest.headSha,
-            });
-            return;
+            if (!canReplaceOlderComment) {
+                logger.info("Skipping review comment overwrite because a newer review was posted", {
+                    jobId: job.id,
+                    pr: prNumber,
+                    repo,
+                    latestHeadSha,
+                    reviewedHeadSha,
+                    currentHeadSha,
+                });
+                return;
+            }
         }
-    }
 
-    const latestComment = await services.findExistingReviewComment(owner, repo, prNumber);
-    if (commentSnapshotChanged(existingComment, latestComment)) {
-        const latestHeadSha = parseReviewedHeadSha(latestComment && latestComment.body);
-        const currentHeadSha = reviewedHeadSha;
-        const canReplaceOlderComment = Boolean(
-            currentHeadSha &&
-            latestHeadSha &&
-            latestHeadSha !== currentHeadSha
-        );
-
-        if (!canReplaceOlderComment) {
-            logger.info("Skipping review comment overwrite because a newer review was posted", {
-                jobId: job.id,
-                pr: prNumber,
-                repo,
-                latestHeadSha,
-                reviewedHeadSha,
-            });
-            return;
-        }
-    }
-
-    await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));
-    logger.info("PR comment posted successfully", { jobId: job.id, pr: prNumber, repo });
+        await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));
+        logger.info("PR comment posted successfully", { jobId: job.id, pr: prNumber, repo });
     });
 }
 

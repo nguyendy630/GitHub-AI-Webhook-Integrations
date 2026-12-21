@@ -419,6 +419,28 @@ describe("reviewWorker", () => {
         expect(mockPostPRComment).toHaveBeenCalledWith("me", "project", 2, "current review");
     });
 
+    it("does not replace a comment written for a newer head", async () => {
+        const { withReviewedHeadSha } = jest.requireActual("../../src/utils/commentFormatter");
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("older review");
+        mockGetPullRequest
+            .mockResolvedValueOnce({ headSha: "sha-old" })
+            .mockResolvedValueOnce({ headSha: "sha-old" })
+            .mockResolvedValueOnce({ headSha: "sha-new" });
+        mockFindExistingReviewComment
+            .mockResolvedValueOnce({ id: 44, body: "<!-- ai-code-review -->\nold", updated_at: "t1" })
+            .mockResolvedValueOnce({
+                id: 44,
+                body: `<!-- ai-code-review -->\n${withReviewedHeadSha("newer review", "sha-new")}`,
+                updated_at: "t2",
+            });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).not.toHaveBeenCalled();
+    });
+
     it("does not overwrite a newer review when the PR head moved", async () => {
         mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
         mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
