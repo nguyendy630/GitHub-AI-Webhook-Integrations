@@ -69,7 +69,7 @@ Replay both paths on the real `processReview` with:
 node .cursor/skills/verify-stale-review/scripts/replay-stale-post.js
 ```
 
-`REPLAY_OK` means the TLC paths happened in the real function. That is a model-sync result, not a product pass: exit 0 currently means the stale-post bugs still reproduce. `REPLAY_FINDING` means `processReview` posted without the modeled recheck, or a path did not reproduce. If the sync check already failed, treat `REPLAY_FINDING` as the scratch or code break. If the sync check passed and a path does not reproduce, treat the model as wrong until the mismatch is explained. The overlapping replay watches whether the second job actually starts while the first is paused; if a lock serializes those jobs and the overwrite path stops reproducing, update the model.
+`BUG_REPRODUCED` means both TLC paths happened in the real function. That is a model-sync result, not a product pass: exit 0 currently means the stale-post bugs still reproduce. `REPLAY_SERIALIZED` also exits 0: the second job made no fetch progress while the first was paused, and the older review did not post last. `REPLAY_FINDING` means `processReview` posted without the modeled recheck, or a serialized run still let the older review post last. `REPLAY_MISS` means the jobs were not serialized and the older-overwrite path did not reproduce. If the sync check already failed, treat `REPLAY_FINDING` or `REPLAY_MISS` as the scratch or code break. If the sync check passed and an unserialized path does not reproduce, treat the model as wrong until the mismatch is explained.
 
 These findings were confirmed at the sync commit above. Unit test `does not overwrite a newer review when the PR head moved` only covers a head move *before* the recheck.
 

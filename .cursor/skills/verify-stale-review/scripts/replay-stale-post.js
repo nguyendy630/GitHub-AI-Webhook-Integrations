@@ -48,6 +48,8 @@ Module._load = function patchedLoad(request) {
                 return `review for ${sha}`;
             },
             parsePreviousFindings: () => ({}),
+            parseReviewedHeadSha: () => null,
+            withReviewedHeadSha: (body) => body,
         };
     }
     if (request === "../utils/logger" || request.endsWith("/utils/logger")) {
@@ -146,13 +148,14 @@ async function replayOverlappingOverwrite() {
 
     const result = {
         path: "NoOlderOverwrite",
+        serialized,
         posts,
         olderPostedLast: posts.length >= 2
             && posts[posts.length - 1].body === "review for sha-old"
             && posts.some((post) => post.body === "review for sha-new"),
     };
     console.log(JSON.stringify(result, null, 2));
-    return result.olderPostedLast;
+    return result;
 }
 
 (async () => {
@@ -169,11 +172,19 @@ async function replayOverlappingOverwrite() {
         }),
     ]);
     clearTimeout(overlapTimer);
-    if (!olderOverwrite) {
+    if (olderOverwrite.serialized) {
+        if (olderOverwrite.olderPostedLast) {
+            console.error("REPLAY_FINDING: jobs were serialized, but the older review still posted last");
+            process.exit(1);
+        }
+        console.log("REPLAY_SERIALIZED: the second job did not start while the first was paused, and the older review did not post last");
+        return;
+    }
+    if (!olderOverwrite.olderPostedLast) {
         console.error("REPLAY_MISS: the older-overwrite path did not reproduce on processReview");
         process.exit(1);
     }
-    console.log("REPLAY_OK: both counterexamples reproduced on processReview");
+    console.log("BUG_REPRODUCED: both counterexamples reproduced on processReview");
 })().catch((error) => {
     console.error(error);
     process.exit(1);
