@@ -75,6 +75,23 @@ function fileHasPreviousFindings(previousFindingsByFile, file) {
     return getPreviousFindingsForFile(previousFindingsByFile, file).length > 0;
 }
 
+function commentSnapshotChanged(previousComment, latestComment) {
+    // A deleted comment should be recreated instead of dropping the review.
+    if (!latestComment) {
+        return false;
+    }
+    if (!previousComment) {
+        return true;
+    }
+    if (previousComment.id !== latestComment.id) {
+        return true;
+    }
+    if (previousComment.updated_at && latestComment.updated_at && previousComment.updated_at !== latestComment.updated_at) {
+        return true;
+    }
+    return previousComment.body !== latestComment.body;
+}
+
 function markReviewedFilenames(reviewedFilenames, file) {
     if (!file) {
         return;
@@ -253,6 +270,16 @@ async function runReviewJob(job) {
             });
             return;
         }
+    }
+
+    const latestComment = await services.findExistingReviewComment(owner, repo, prNumber);
+    if (commentSnapshotChanged(existingComment, latestComment)) {
+        logger.info("Skipping review comment overwrite because a newer review was posted", {
+            jobId: job.id,
+            pr: prNumber,
+            repo,
+        });
+        return;
     }
 
     await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));
