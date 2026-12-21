@@ -352,14 +352,16 @@ def local_non_loopback_addrs():
         (socket.AF_INET6, ("2001:4860:4860::8888", 80)),
     )
     for family, dest in probes:
-        sock = socket.socket(family, socket.SOCK_DGRAM)
+        sock = None
         try:
+            sock = socket.socket(family, socket.SOCK_DGRAM)
             sock.connect(dest)
             found.add(sock.getsockname()[0])
         except OSError:
             pass
         finally:
-            sock.close()
+            if sock is not None:
+                sock.close()
     hostname = socket.gethostname()
     try:
         for family, _, _, _, sockaddr in socket.getaddrinfo(hostname, None):
@@ -371,15 +373,17 @@ def local_non_loopback_addrs():
 
 def reachable(addr):
     family = socket.AF_INET6 if ":" in addr else socket.AF_INET
-    sock = socket.socket(family, socket.SOCK_STREAM)
-    sock.settimeout(0.3)
+    sock = None
     try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.settimeout(0.3)
         sock.connect((addr, port))
         return True
     except OSError:
         return False
     finally:
-        sock.close()
+        if sock is not None:
+            sock.close()
 
 addrs = linux_listen_addrs()
 if addrs is None:
