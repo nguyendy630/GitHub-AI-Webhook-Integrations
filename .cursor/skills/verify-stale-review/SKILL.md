@@ -69,7 +69,7 @@ Replay both paths on the real `processReview` with:
 node .cursor/skills/verify-stale-review/scripts/replay-stale-post.js
 ```
 
-`REPLAY_OK` means the TLC paths happened in the real function. That is a model-sync result, not a product pass: exit 0 currently means the stale-post bugs still reproduce. `REPLAY_FINDING` means `processReview` posted without the modeled recheck, or a path did not reproduce. If the sync check already failed, treat `REPLAY_FINDING` as the scratch or code break. If the sync check passed and a path does not reproduce, treat the model as wrong until the mismatch is explained. A per-PR lock can serialize the overlapping replay; if that path stops reproducing, update the model instead of treating the lock as proof the race is gone.
+`REPLAY_OK` means the TLC paths happened in the real function. That is a model-sync result, not a product pass: exit 0 currently means the stale-post bugs still reproduce. `REPLAY_FINDING` means `processReview` posted without the modeled recheck, or a path did not reproduce. If the sync check already failed, treat `REPLAY_FINDING` as the scratch or code break. If the sync check passed and a path does not reproduce, treat the model as wrong until the mismatch is explained. The overlapping replay watches whether the second job actually starts while the first is paused; if a lock serializes those jobs and the overwrite path stops reproducing, update the model.
 
 These findings were confirmed at the sync commit above. Unit test `does not overwrite a newer review when the PR head moved` only covers a head move *before* the recheck.
 
@@ -82,7 +82,7 @@ These findings were confirmed at the sync commit above. Unit test `does not over
 .cursor/skills/verify-stale-review/scripts/check-code-sync.sh
 ```
 
-`SYNC_OK` means `reviewWorker.js` still does the first `getPullRequest`, a second `getPullRequest` into `latestPullRequest`, skips with a return when `headSha` differs, then posts. The check reads the whole worker file so a helper such as `runReviewJob` still counts. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
+`SYNC_OK` means `processReview` still does the first `getPullRequest`, a second `getPullRequest` into `latestPullRequest`, skips with a return when `headSha` differs, then posts. The check follows helpers that `processReview` actually calls, so a sequence left in comments or an unused function does not count. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
 
 3. Copy the `.tla` and `.cfg` files into a new empty scratch directory outside the repo.
 4. Read every checker result with `/statechart`. Do not treat raw TLC output as the report.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Confirm reviewWorker.js still fetches the PR head, rechecks it, then posts.
+# Confirm processReview still fetches the PR head, rechecks it, then posts.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -12,12 +12,91 @@ fi
 
 python3 - "$FILE" <<'PY'
 import pathlib, re, sys
-text = pathlib.Path(sys.argv[1]).read_text()
-if not re.search(r"async function processReview\(job\) \{", text):
+
+def strip_comments(text):
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith("//", i):
+            nl = text.find("\n", i)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                break
+            out.append(" ")
+            i = end + 2
+            continue
+        ch = text[i]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                out.append(text[i])
+                if text[i] == "\\" and i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+def extract_functions(text):
+    funcs = {}
+    for match in re.finditer(r"(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", text):
+        name = match.group(1)
+        brace = text.find("{", match.end())
+        if brace == -1:
+            continue
+        depth = 0
+        i = brace
+        while i < len(text):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    funcs[name] = text[brace + 1:i]
+                    break
+            i += 1
+    return funcs
+
+def reachable_source(text):
+    funcs = extract_functions(text)
+    if "processReview" not in funcs:
+        return None
+    seen = set()
+    stack = ["processReview"]
+    bodies = []
+    while stack:
+        name = stack.pop()
+        if name in seen or name not in funcs:
+            continue
+        seen.add(name)
+        body = funcs[name]
+        bodies.append(body)
+        for callee in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", body):
+            if callee in funcs and callee not in seen:
+                stack.append(callee)
+    return "\n".join(bodies)
+
+text = strip_comments(pathlib.Path(sys.argv[1]).read_text())
+body = reachable_source(text)
+if body is None:
     print("SYNC_FAIL: processReview not found")
     sys.exit(1)
-# The posting path may live in processReview or a helper it calls, such as runReviewJob.
-body = text
+
 needles = [
     ("fetch-head", "const pullRequest = await services.getPullRequest"),
     ("remember-sha", "reviewedHeadSha"),
@@ -45,11 +124,11 @@ order_ok = (
     and pull_fetches >= 2
 )
 if missing or not order_ok:
-    print("SYNC_FAIL: reviewWorker.js no longer matches the stale-review model")
+    print("SYNC_FAIL: processReview no longer matches the stale-review model")
     if missing:
         print("missing:", ", ".join(missing))
     if not order_ok:
         print("order: expected first getPullRequest, second getPullRequest, headSha compare, skip return, then postPRComment")
     sys.exit(1)
-print("SYNC_OK: reviewWorker.js fetches head, rechecks with a fresh getPullRequest, skips on mismatch, then posts")
+print("SYNC_OK: processReview fetches head, rechecks with a fresh getPullRequest, skips on mismatch, then posts")
 PY
