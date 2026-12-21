@@ -10,6 +10,7 @@ const aiReviewer = new AIReviewer();
 const { formatReviewsAsMarkdown, parsePreviousFindings } = require("../utils/commentFormatter");
 const MAX_COMMENT_LENGTH = 60000;
 const NO_ISSUES_COMMENT = "## 🤖 AI Code Review\n\nNo issues found in the latest review.";
+const prReviewLocks = new Map();
 
 function validateJobData(data) {
     if (
@@ -86,29 +87,6 @@ function markReviewedFilenames(reviewedFilenames, file) {
     }
 }
 
-function commentSnapshotChanged(previousComment, latestComment) {
-    if (!previousComment && !latestComment) {
-        return false;
-    }
-    // The previous comment was deleted while this job ran. Allow postPRComment
-    // to recreate it instead of dropping a completed review.
-    if (previousComment && !latestComment) {
-        return false;
-    }
-    // A comment appeared after this job started, often because another job
-    // recreated a deleted review. Keep going so a current-SHA review can update it.
-    if (!previousComment && latestComment) {
-        return false;
-    }
-    if (previousComment.id !== latestComment.id) {
-        return true;
-    }
-    if (previousComment.updated_at && latestComment.updated_at && previousComment.updated_at !== latestComment.updated_at) {
-        return true;
-    }
-    return previousComment.body !== latestComment.body;
-}
-
 function limitCommentLength(commentBody) {
     if (commentBody.length <= MAX_COMMENT_LENGTH) {
         return commentBody;
@@ -118,8 +96,34 @@ function limitCommentLength(commentBody) {
     return commentBody.slice(0, MAX_COMMENT_LENGTH - notice.length) + notice;
 }
 
+async function withPrReviewLock(owner, repo, prNumber, work) {
+    const key = `${owner}/${repo}#${prNumber}`;
+    const previous = prReviewLocks.get(key) || Promise.resolve();
+    let unlock;
+    const gate = new Promise((resolve) => {
+        unlock = resolve;
+    });
+    const chained = previous.then(() => gate);
+    prReviewLocks.set(key, chained);
+
+    await previous;
+    try {
+        return await work();
+    } finally {
+        unlock();
+        if (prReviewLocks.get(key) === chained) {
+            prReviewLocks.delete(key);
+        }
+    }
+}
+
 async function processReview(job) {
     validateJobData(job && job.data);
+    const { owner, repo, prNumber } = job.data;
+    return withPrReviewLock(owner, repo, prNumber, () => runReviewJob(job));
+}
+
+async function runReviewJob(job) {
     const { owner, repo, prNumber } = job.data;
 
     logger.info("Processing review job", { jobId: job.id, owner, repo, prNumber });
@@ -249,16 +253,6 @@ async function processReview(job) {
             });
             return;
         }
-    }
-
-    const latestComment = await services.findExistingReviewComment(owner, repo, prNumber);
-    if (commentSnapshotChanged(existingComment, latestComment)) {
-        logger.info("Skipping review comment overwrite because a newer review was posted", {
-            jobId: job.id,
-            pr: prNumber,
-            repo,
-        });
-        return;
     }
 
     await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));

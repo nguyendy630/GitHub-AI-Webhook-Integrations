@@ -311,43 +311,33 @@ describe("reviewWorker", () => {
         ]);
     });
 
-    it("recreates the review comment if it was deleted during processing", async () => {
+    it("serializes overlapping review jobs for the same pull request", async () => {
+        let releaseFirstReview;
         mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
-        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
-        mockFormatReviewsAsMarkdown.mockReturnValue("completed review");
-        mockFindExistingReviewComment
-            .mockResolvedValueOnce({ id: 44, body: "<!-- ai-code-review -->\nold", updated_at: "t1" })
-            .mockResolvedValueOnce(null);
+        mockReviewCode
+            .mockImplementationOnce(() => new Promise((resolve) => {
+                releaseFirstReview = () => resolve({ filename: "good.js", severity: "high" });
+            }))
+            .mockResolvedValueOnce({ filename: "good.js", severity: "low" });
+        mockFormatReviewsAsMarkdown
+            .mockReturnValueOnce("first review")
+            .mockReturnValueOnce("second review");
 
-        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+        const firstJob = processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+        while (mockReviewCode.mock.calls.length === 0) {
+            await Promise.resolve();
+        }
+        const secondJob = processReview({ id: "2", data: { owner: "me", repo: "project", prNumber: 2 } });
+        await Promise.resolve();
+        await Promise.resolve();
 
-        expect(mockPostPRComment).toHaveBeenCalledWith("me", "project", 2, "completed review");
-    });
+        expect(mockGetPRFiles).toHaveBeenCalledTimes(1);
+        releaseFirstReview();
+        await firstJob;
+        await secondJob;
 
-    it("updates a review comment that appeared after a deletion during processing", async () => {
-        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
-        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
-        mockFormatReviewsAsMarkdown.mockReturnValue("newer review");
-        mockFindExistingReviewComment
-            .mockResolvedValueOnce(null)
-            .mockResolvedValueOnce({ id: 55, body: "<!-- ai-code-review -->\nrecreated", updated_at: "t2" });
-
-        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
-
-        expect(mockPostPRComment).toHaveBeenCalledWith("me", "project", 2, "newer review");
-    });
-
-    it("does not overwrite a review comment that changed during processing", async () => {
-        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
-        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
-        mockFormatReviewsAsMarkdown.mockReturnValue("older review");
-        mockFindExistingReviewComment
-            .mockResolvedValueOnce({ id: 44, body: "<!-- ai-code-review -->\nold", updated_at: "t1" })
-            .mockResolvedValueOnce({ id: 44, body: "<!-- ai-code-review -->\nnew", updated_at: "t2" });
-
-        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
-
-        expect(mockPostPRComment).not.toHaveBeenCalled();
+        expect(mockGetPRFiles).toHaveBeenCalledTimes(2);
+        expect(mockPostPRComment.mock.calls.map((call) => call[3])).toEqual(["first review", "second review"]);
     });
 
     it("does not overwrite a newer review when the PR head moved", async () => {
