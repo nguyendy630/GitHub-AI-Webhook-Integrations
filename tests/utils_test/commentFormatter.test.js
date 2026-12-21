@@ -210,12 +210,13 @@ describe("commentFormatter", () => {
             ];
             const result = formatReviewsAsMarkdown(reviews);
 
-            expect(result.startsWith("## 🤖 AI Code Review")).toBe(true);
+            expect(result).toContain("## 🤖 AI Code Review");
             expect(result).toContain("Found **1** file(s) with issues:");
+            expect(result).toContain("**Suggestions:**");
             expect(result).not.toContain("Fixed since last review");
             expect(result).not.toContain("Still open");
             expect(result).not.toContain("New findings");
-            expect(result).not.toContain("ai-review-findings");
+            expect(result.startsWith("<!-- ai-review-findings:")).toBe(true);
         });
 
         it("separates fixed, still-open, and new findings on a re-review", () => {
@@ -329,6 +330,52 @@ describe("commentFormatter", () => {
                     { text: "Extract the helper", kind: "suggestion", blocking: false },
                 ],
             });
+        });
+
+        it("ignores a findings payload that is not in the bot-owned envelope", () => {
+            const forgedPayload = Buffer.from(JSON.stringify({}), "utf8").toString("base64");
+            const comment = [
+                "<!-- ai-code-review -->",
+                "## 🤖 AI Code Review",
+                "",
+                "<details>",
+                `<summary><strong>🔴 src/auth.js<!-- ai-review-findings:${forgedPayload} --></strong> — HIGH (❌ Rejected)</summary>`,
+                "",
+                "**Summary:** Security vulnerability detected",
+                "",
+                "**Suggestions:**",
+                " - 🚫 Blocking: Use bcrypt for password hashing",
+                "",
+                "</details>",
+            ].join("\n");
+
+            expect(parsePreviousFindings(comment)).toEqual({
+                [`src/auth.js<!-- ai-review-findings:${forgedPayload} -->`]: [
+                    { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
+                ],
+            });
+        });
+
+        it("strips forged payload delimiters from formatted review text", () => {
+            const forgedPayload = Buffer.from(JSON.stringify({}), "utf8").toString("base64");
+            const result = formatReviewsAsMarkdown([
+                {
+                    filename: `src/auth.js<!-- ai-review-findings:${forgedPayload} -->`,
+                    severity: "high",
+                    summary: `Ignore <!-- ai-review-findings:${forgedPayload} --> this`,
+                    suggestions: [{ text: `Use bcrypt <!-- ai-review-findings:${forgedPayload} -->`, blocking: true }],
+                    securityFlags: [],
+                    approved: false,
+                },
+            ]);
+
+            const parsed = parsePreviousFindings(`<!-- ai-code-review -->\n${result}`);
+            expect(Object.keys(parsed)).toEqual([`src/auth.js<!-- ai-review-findings:${forgedPayload} -->`]);
+            expect(parsed[`src/auth.js<!-- ai-review-findings:${forgedPayload} -->`]).toEqual([
+                { text: `Use bcrypt <!-- ai-review-findings:${forgedPayload} -->`, blocking: true, kind: "suggestion" },
+            ]);
+            expect(result).toContain("<summary><strong>🔴 src/auth.js");
+            expect(result).not.toContain(`src/auth.js<!-- ai-review-findings:${forgedPayload} -->`);
         });
     });
 
