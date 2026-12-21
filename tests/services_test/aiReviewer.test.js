@@ -36,7 +36,7 @@ describe("AIReviewer.buildReviewPrompt", () => {
 
         expect(prompt).toContain("## Previous findings:");
         expect(prompt).toContain("1. [suggestion, blocking] Use bcrypt for password hashing");
-        expect(prompt).toContain("2. [security, blocking] Hardcoded credentials");
+        expect(prompt).toContain("2. [security, nit] Hardcoded credentials");
         expect(prompt).toContain('Mark every previous finding as "fixed" or "still_present".');
         expect(prompt).toContain('"previousFindings":');
         expect(prompt).toContain('"status": "fixed" | "still_present"');
@@ -193,6 +193,26 @@ describe("AIReviewer.parseReview", () => {
             { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true, status: "still_present" },
         ]);
         expect(result.approved).toBe(false);
+    });
+
+    it("does not reject a re-review solely because a previous security flag is still open", () => {
+        const previousFindings = [
+            { text: "Hardcoded credentials", kind: "security", blocking: true },
+        ];
+        const raw = JSON.stringify({
+            severity: "low",
+            summary: "Security flag remains",
+            suggestions: [],
+            securityFlags: [],
+            previousFindings: [{ id: 1, status: "still_present" }],
+        });
+
+        const result = reviewer.parseReview(raw, "src/auth.js", previousFindings);
+
+        expect(result.stillOpenFindings).toEqual([
+            { text: "Hardcoded credentials", kind: "security", blocking: false, status: "still_present" },
+        ]);
+        expect(result.approved).toBe(true);
     });
 });
 

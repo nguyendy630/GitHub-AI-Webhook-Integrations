@@ -54,7 +54,7 @@ function formatReviewsAsMarkdown(reviews) {
 
         // Always write a bot-owned envelope at the start so later parses do not
         // trust delimiter text that may appear in filenames or model output.
-        const payload = encodeFindingsPayload(collectOpenFindingsByFile(reviews));
+        const payload = encodeFindingsPayload(collectOpenFindingsByFile(reviewsToShow));
         return `${payload}\n${commentBody}`;
     } catch (error) {
         logger.error("Error formatting reviews as markdown", {
@@ -276,7 +276,7 @@ function collectOpenFindingsByFile(reviews) {
                 addFinding({
                     text: flag,
                     kind: "security",
-                    blocking: true,
+                    blocking: false,
                 });
             });
         }
@@ -360,7 +360,7 @@ function normalizeFinding(finding) {
     return {
         text: finding.text.trim(),
         kind,
-        blocking: kind === "security" ? true : Boolean(finding.blocking),
+        blocking: kind === "security" ? false : Boolean(finding.blocking),
     };
 }
 
@@ -440,7 +440,7 @@ function extractFindingsFromText(text) {
         addFinding({ text: match[1], kind: "suggestion", blocking: false });
     }
     while ((match = securityPattern.exec(text)) !== null) {
-        addFinding({ text: match[1], kind: "security", blocking: true });
+        addFinding({ text: match[1], kind: "security", blocking: false });
     }
 
     return findings;

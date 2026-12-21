@@ -149,7 +149,9 @@ ${previousFindingsSection}            ## Output Format (IMPORTANT):
             return {
                 text: finding.text.trim(),
                 kind,
-                blocking: kind === "security" ? true : Boolean(finding.blocking),
+                // Security flags do not affect first-review approval, so they stay
+                // non-blocking on re-review as well.
+                blocking: kind === "security" ? false : Boolean(finding.blocking),
             };
         }).filter(Boolean);
     }
@@ -263,7 +265,9 @@ ${previousFindingsSection}            ## Output Format (IMPORTANT):
             const stillOpenFindings = previousResults.filter((finding) => finding.status === "still_present");
             const fixedFindings = previousResults.filter((finding) => finding.status === "fixed");
             const hasBlockingSuggestion = suggestions.some(s => s.blocking === true);
-            const hasStillOpenBlocking = stillOpenFindings.some((finding) => finding.blocking === true);
+            const hasStillOpenBlocking = stillOpenFindings.some(
+                (finding) => finding.kind !== "security" && finding.blocking === true
+            );
 
             const parsed = {
                 filename,

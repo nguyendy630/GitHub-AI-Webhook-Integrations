@@ -36,6 +36,72 @@ function buildStillOpenReview(filename, findings, summary) {
     };
 }
 
+function buildFixedReview(filename, findings, summary) {
+    return {
+        filename,
+        severity: "none",
+        summary: summary || "This file is no longer in the pull request.",
+        suggestions: [],
+        securityFlags: [],
+        approved: true,
+        isReReview: true,
+        fixedFindings: findings.map((finding) => ({ ...finding, status: "fixed" })),
+        stillOpenFindings: [],
+    };
+}
+
+function getPreviousFindingsForFile(previousFindingsByFile, file) {
+    if (!file) {
+        return [];
+    }
+
+    if (Array.isArray(previousFindingsByFile[file.filename]) && previousFindingsByFile[file.filename].length > 0) {
+        return previousFindingsByFile[file.filename];
+    }
+
+    if (
+        typeof file.previousFilename === "string" &&
+        Array.isArray(previousFindingsByFile[file.previousFilename]) &&
+        previousFindingsByFile[file.previousFilename].length > 0
+    ) {
+        return previousFindingsByFile[file.previousFilename];
+    }
+
+    return [];
+}
+
+function fileHasPreviousFindings(previousFindingsByFile, file) {
+    return getPreviousFindingsForFile(previousFindingsByFile, file).length > 0;
+}
+
+function markReviewedFilenames(reviewedFilenames, file) {
+    if (!file) {
+        return;
+    }
+    if (typeof file.filename === "string") {
+        reviewedFilenames.add(file.filename);
+    }
+    if (typeof file.previousFilename === "string") {
+        reviewedFilenames.add(file.previousFilename);
+    }
+}
+
+function commentSnapshotChanged(previousComment, latestComment) {
+    if (!previousComment && !latestComment) {
+        return false;
+    }
+    if (!previousComment || !latestComment) {
+        return true;
+    }
+    if (previousComment.id !== latestComment.id) {
+        return true;
+    }
+    if (previousComment.updated_at && latestComment.updated_at && previousComment.updated_at !== latestComment.updated_at) {
+        return true;
+    }
+    return previousComment.body !== latestComment.body;
+}
+
 function limitCommentLength(commentBody) {
     if (commentBody.length <= MAX_COMMENT_LENGTH) {
         return commentBody;
@@ -68,7 +134,9 @@ async function processReview(job) {
         typeof file.filename === "string" && file.filename.trim() &&
         typeof file.patch === "string" && file.patch.length > 0
     ));
-    const filesToReview = validFiles.filter(file => aiReviewer.shouldReviewFile(file));
+    const filesToReview = validFiles.filter(file => (
+        aiReviewer.shouldReviewFile(file) || fileHasPreviousFindings(previousFindingsByFile, file)
+    ));
 
     logger.info("Files selected for review", {
         jobId: job.id,
@@ -89,7 +157,7 @@ async function processReview(job) {
         // Phase 2: Analyze and review each file in parallel.
         const reviewPromises = filesToReview.map(async (file) => {
             const analysis = diffParser.analyzeDiff(file.patch, file.filename);
-            const previousFindings = previousFindingsByFile[file.filename] || [];
+            const previousFindings = getPreviousFindingsForFile(previousFindingsByFile, file);
             return aiReviewer.reviewCode(file, analysis, previousFindings);
         });
 
@@ -97,7 +165,7 @@ async function processReview(job) {
 
         results.forEach((result, index) => {
             const file = filesToReview[index];
-            const previousFindings = previousFindingsByFile[file.filename] || [];
+            const previousFindings = getPreviousFindingsForFile(previousFindingsByFile, file);
 
             if (result.status === "fulfilled" && result.value && !result.value.reviewFailed) {
                 reviews.push(result.value);
@@ -118,15 +186,26 @@ async function processReview(job) {
         });
     }
 
-    const reviewedFilenames = new Set(filesToReview.map((file) => file.filename));
+    const reviewedFilenames = new Set();
+    filesToReview.forEach((file) => markReviewedFilenames(reviewedFilenames, file));
+    const currentPrFilenames = new Set();
+    files.forEach((file) => markReviewedFilenames(currentPrFilenames, file));
+
     Object.entries(previousFindingsByFile).forEach(([filename, findings]) => {
-        if (!reviewedFilenames.has(filename) && Array.isArray(findings) && findings.length > 0) {
-            reviews.push(buildStillOpenReview(
-                filename,
-                findings,
-                "This file was not re-reviewed; previous findings remain open.",
-            ));
+        if (reviewedFilenames.has(filename) || !Array.isArray(findings) || findings.length === 0) {
+            return;
         }
+
+        if (!currentPrFilenames.has(filename)) {
+            reviews.push(buildFixedReview(filename, findings));
+            return;
+        }
+
+        reviews.push(buildStillOpenReview(
+            filename,
+            findings,
+            "This file was not re-reviewed; previous findings remain open.",
+        ));
     });
 
     if (reviews.length > 0 || failedCount > 0) {
@@ -163,6 +242,16 @@ async function processReview(job) {
             });
             return;
         }
+    }
+
+    const latestComment = await services.findExistingReviewComment(owner, repo, prNumber);
+    if (commentSnapshotChanged(existingComment, latestComment)) {
+        logger.info("Skipping review comment overwrite because a newer review was posted", {
+            jobId: job.id,
+            pr: prNumber,
+            repo,
+        });
+        return;
     }
 
     await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));

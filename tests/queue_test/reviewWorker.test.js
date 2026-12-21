@@ -213,12 +213,115 @@ describe("reviewWorker", () => {
             {},
             [
                 { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
-                { text: "Hardcoded credentials", kind: "security", blocking: true },
+                { text: "Hardcoded credentials", kind: "security", blocking: false },
             ],
         );
         expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith([
             { filename: "src/auth.js", severity: "medium", isReReview: true },
         ]);
+    });
+
+    it("re-reviews a skipped file that still has previous findings", async () => {
+        const previousComment = [
+            "<!-- ai-code-review -->",
+            "<details>",
+            "<summary><strong>🔴 src/auth.js</strong> — HIGH (❌ Rejected)</summary>",
+            "**Suggestions:**",
+            " - 🚫 Blocking: Use bcrypt for password hashing",
+            "</details>",
+        ].join("\n");
+
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: previousComment, updated_at: "t1" });
+        mockGetPRFiles.mockResolvedValue([{ filename: "src/auth.js", patch: "-old", additions: 0 }]);
+        mockShouldReviewFile.mockReturnValue(false);
+        mockReviewCode.mockResolvedValue({ filename: "src/auth.js", severity: "none", isReReview: true, fixedFindings: [] });
+        mockFormatReviewsAsMarkdown.mockReturnValue("re-review body");
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockReviewCode).toHaveBeenCalledWith(
+            { filename: "src/auth.js", patch: "-old", additions: 0 },
+            {},
+            [{ text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true }],
+        );
+    });
+
+    it("carries previous findings across a renamed file", async () => {
+        const previousComment = [
+            "<!-- ai-code-review -->",
+            "<details>",
+            "<summary><strong>🔴 src/old-auth.js</strong> — HIGH (❌ Rejected)</summary>",
+            "**Suggestions:**",
+            " - 🚫 Blocking: Use bcrypt for password hashing",
+            "</details>",
+        ].join("\n");
+
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: previousComment, updated_at: "t1" });
+        mockGetPRFiles.mockResolvedValue([{
+            filename: "src/auth.js",
+            previousFilename: "src/old-auth.js",
+            patch: "+ok",
+            additions: 1,
+        }]);
+        mockReviewCode.mockResolvedValue({ filename: "src/auth.js", severity: "medium", isReReview: true });
+        mockFormatReviewsAsMarkdown.mockReturnValue("re-review body");
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockReviewCode).toHaveBeenCalledWith(
+            expect.objectContaining({ filename: "src/auth.js", previousFilename: "src/old-auth.js" }),
+            {},
+            [{ text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true }],
+        );
+        expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith([
+            { filename: "src/auth.js", severity: "medium", isReReview: true },
+        ]);
+    });
+
+    it("marks findings fixed when the file is no longer in the pull request", async () => {
+        const previousComment = [
+            "<!-- ai-code-review -->",
+            "<details>",
+            "<summary><strong>🔴 src/removed.js</strong> — HIGH (❌ Rejected)</summary>",
+            "**Suggestions:**",
+            " - 🚫 Blocking: Use bcrypt for password hashing",
+            "</details>",
+        ].join("\n");
+
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: previousComment, updated_at: "t1" });
+        mockGetPRFiles.mockResolvedValue([{ filename: "src/auth.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "src/auth.js", severity: "none" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("fixed removed file");
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith([
+            { filename: "src/auth.js", severity: "none" },
+            expect.objectContaining({
+                filename: "src/removed.js",
+                isReReview: true,
+                stillOpenFindings: [],
+                fixedFindings: [
+                    expect.objectContaining({
+                        text: "Use bcrypt for password hashing",
+                        status: "fixed",
+                    }),
+                ],
+            }),
+        ]);
+    });
+
+    it("does not overwrite a review comment that changed during processing", async () => {
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("older review");
+        mockFindExistingReviewComment
+            .mockResolvedValueOnce({ id: 44, body: "<!-- ai-code-review -->\nold", updated_at: "t1" })
+            .mockResolvedValueOnce({ id: 44, body: "<!-- ai-code-review -->\nnew", updated_at: "t2" });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).not.toHaveBeenCalled();
     });
 
     it("does not overwrite a newer review when the PR head moved", async () => {

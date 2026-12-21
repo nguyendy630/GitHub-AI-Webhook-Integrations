@@ -300,7 +300,34 @@ describe("commentFormatter", () => {
                 "src/auth.js": [
                     { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
                     { text: "Add input validation", kind: "suggestion", blocking: false },
-                    { text: "Hardcoded credentials", kind: "security", blocking: true },
+                    { text: "Hardcoded credentials", kind: "security", blocking: false },
+                ],
+            });
+        });
+
+        it("does not persist findings from files hidden because severity is none", () => {
+            const comment = formatReviewsAsMarkdown([
+                {
+                    filename: "src/hidden.js",
+                    severity: "none",
+                    summary: "Looks fine",
+                    suggestions: [{ text: "Optional rename", blocking: false }],
+                    securityFlags: [],
+                    approved: true,
+                },
+                {
+                    filename: "src/auth.js",
+                    severity: "high",
+                    summary: "Security vulnerability detected",
+                    suggestions: [{ text: "Use bcrypt for password hashing", blocking: true }],
+                    securityFlags: [],
+                    approved: false,
+                },
+            ]);
+
+            expect(parsePreviousFindings(comment)).toEqual({
+                "src/auth.js": [
+                    { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
                 ],
             });
         });
