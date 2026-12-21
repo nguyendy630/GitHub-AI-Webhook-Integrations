@@ -109,3 +109,32 @@ describe("AIReviewer fallback", () => {
         });
     });
 });
+
+describe("AIReviewer model selection", () => {
+    const originalModel = process.env.REVIEW_MODEL;
+
+    afterEach(() => {
+        if (originalModel === undefined) delete process.env.REVIEW_MODEL;
+        else process.env.REVIEW_MODEL = originalModel;
+    });
+
+    async function modelSentFor(reviewer) {
+        const create = jest.fn().mockResolvedValue({ output_text: "{}" });
+        reviewer.ai = { responses: { create } };
+        await reviewer.reviewCode(
+            { filename: "a.js", patch: "+x" },
+            { addedLines: [], deletedLines: [], language: "javascript" }
+        );
+        return create.mock.calls[0][0].model;
+    }
+
+    it("sends REVIEW_MODEL to responses.create when set", async () => {
+        process.env.REVIEW_MODEL = "custom-model";
+        expect(await modelSentFor(new AIReviewer())).toBe("custom-model");
+    });
+
+    it("uses the default model when REVIEW_MODEL is unset", async () => {
+        delete process.env.REVIEW_MODEL;
+        expect(await modelSentFor(new AIReviewer())).toBe("gpt-5.4-nano");
+    });
+});
