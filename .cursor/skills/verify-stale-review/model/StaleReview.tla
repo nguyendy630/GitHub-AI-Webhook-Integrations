@@ -19,9 +19,10 @@ VARIABLES
     seen,          \* reviewedHeadSha remembered at FetchHead
     comment,       \* 0 = no comment, else sha rank last posted
     postedHead,    \* head value at the moment that worker posted
+    recheckedHead, \* head observed by RecheckHead
     pushed         \* TRUE after the one allowed PushHead
 
-vars == <<head, pc, seen, comment, postedHead, pushed>>
+vars == <<head, pc, seen, comment, postedHead, recheckedHead, pushed>>
 
 Pcs == {"idle", "fetched", "reviewed", "checked", "posted", "skipped"}
 
@@ -31,6 +32,7 @@ Init ==
     /\ seen = [w \in Workers |-> 0]
     /\ comment = 0
     /\ postedHead = [w \in Workers |-> 0]
+    /\ recheckedHead = [w \in Workers |-> 0]
     /\ pushed = FALSE
 
 PushHead ==
@@ -38,21 +40,22 @@ PushHead ==
     /\ head = 1
     /\ head' = 2
     /\ pushed' = TRUE
-    /\ UNCHANGED <<pc, seen, comment, postedHead>>
+    /\ UNCHANGED <<pc, seen, comment, postedHead, recheckedHead>>
 
 FetchHead(w) ==
     /\ pc[w] = "idle"
     /\ pc' = [pc EXCEPT ![w] = "fetched"]
     /\ seen' = [seen EXCEPT ![w] = head]
-    /\ UNCHANGED <<head, comment, postedHead, pushed>>
+    /\ UNCHANGED <<head, comment, postedHead, recheckedHead, pushed>>
 
 FinishReview(w) ==
     /\ pc[w] = "fetched"
     /\ pc' = [pc EXCEPT ![w] = "reviewed"]
-    /\ UNCHANGED <<head, seen, comment, postedHead, pushed>>
+    /\ UNCHANGED <<head, seen, comment, postedHead, recheckedHead, pushed>>
 
 RecheckHead(w) ==
     /\ pc[w] = "reviewed"
+    /\ recheckedHead' = [recheckedHead EXCEPT ![w] = head]
     /\ IF head = seen[w]
          THEN pc' = [pc EXCEPT ![w] = "checked"]
          ELSE pc' = [pc EXCEPT ![w] = "skipped"]
@@ -63,7 +66,7 @@ PostComment(w) ==
     /\ comment' = seen[w]
     /\ postedHead' = [postedHead EXCEPT ![w] = head]
     /\ pc' = [pc EXCEPT ![w] = "posted"]
-    /\ UNCHANGED <<head, seen, pushed>>
+    /\ UNCHANGED <<head, seen, recheckedHead, pushed>>
 
 Done ==
     /\ \A w \in Workers: pc[w] \in {"posted", "skipped"}
@@ -86,10 +89,17 @@ PostOnlyCurrentHead ==
 NoOlderOverwrite ==
     comment # 1 \/ \A w \in Workers: ~(pc[w] = "posted" /\ seen[w] = 2)
 
-(* If RecheckHead saw a moved head, that worker must skip. *)
+(* A skip happens only after RecheckHead observed a head different from seen. *)
 SkipWhenHeadMoved ==
     \A w \in Workers:
-        (pc[w] = "skipped") => (seen[w] # 0)
+        (pc[w] = "skipped") =>
+            /\ recheckedHead[w] # 0
+            /\ recheckedHead[w] # seen[w]
+
+(* A worker may pass the recheck only when the observed head still matches. *)
+CheckedOnlyWhenHeadMatched ==
+    \A w \in Workers:
+        (pc[w] \in {"checked", "posted"}) => (recheckedHead[w] = seen[w])
 
 TypeOK ==
     /\ head \in {1, 2}
@@ -99,5 +109,6 @@ TypeOK ==
          /\ pc[w] \in Pcs
          /\ seen[w] \in {0, 1, 2}
          /\ postedHead[w] \in {0, 1, 2}
+         /\ recheckedHead[w] \in {0, 1, 2}
 
 =============================================================================

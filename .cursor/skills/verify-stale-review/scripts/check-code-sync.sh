@@ -19,23 +19,37 @@ if not fn:
     sys.exit(1)
 body = fn.group(1)
 needles = [
-    ("fetch-head", "services.getPullRequest"),
+    ("fetch-head", "const pullRequest = await services.getPullRequest"),
     ("remember-sha", "reviewedHeadSha"),
-    ("recheck-call", "latestPullRequest"),
+    ("recheck-fetch", "const latestPullRequest = await services.getPullRequest"),
     ("recheck-compare", "latestPullRequest.headSha !== reviewedHeadSha"),
-    ("post", "services.postPRComment"),
+    ("recheck-skip", "Skipping stale review comment"),
+    ("post", "await services.postPRComment"),
 ]
 missing = [name for name, needle in needles if needle not in body]
 fetch_at = body.find("const pullRequest = await services.getPullRequest")
+recheck_fetch_at = body.find("const latestPullRequest = await services.getPullRequest")
 recheck_at = body.find("latestPullRequest.headSha !== reviewedHeadSha")
+skip_at = body.find("Skipping stale review comment")
+return_at = body.find("return;", skip_at) if skip_at != -1 else -1
 post_at = body.find("await services.postPRComment")
-order_ok = fetch_at != -1 and recheck_at != -1 and post_at != -1 and fetch_at < recheck_at < post_at
+pull_fetches = body.count("services.getPullRequest")
+order_ok = (
+    fetch_at != -1
+    and recheck_fetch_at != -1
+    and recheck_at != -1
+    and skip_at != -1
+    and return_at != -1
+    and post_at != -1
+    and fetch_at < recheck_fetch_at < recheck_at < skip_at < return_at < post_at
+    and pull_fetches >= 2
+)
 if missing or not order_ok:
     print("SYNC_FAIL: processReview no longer matches the stale-review model")
     if missing:
         print("missing:", ", ".join(missing))
     if not order_ok:
-        print("order: expected getPullRequest, then headSha recheck, then postPRComment")
+        print("order: expected first getPullRequest, second getPullRequest, headSha compare, skip return, then postPRComment")
     sys.exit(1)
-print("SYNC_OK: processReview fetches head, rechecks headSha, then posts")
+print("SYNC_OK: processReview fetches head, rechecks with a fresh getPullRequest, skips on mismatch, then posts")
 PY

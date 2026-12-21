@@ -82,14 +82,14 @@ These findings were confirmed at the sync commit above. Unit test `does not over
 .cursor/skills/verify-stale-review/scripts/check-code-sync.sh
 ```
 
-`SYNC_OK` means the function still fetches the head, rechecks `headSha`, then posts. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
+`SYNC_OK` means the function still does the first `getPullRequest`, a second `getPullRequest` into `latestPullRequest`, skips with a return when `headSha` differs, then posts. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
 
 3. Copy the `.tla` and `.cfg` files into a new empty scratch directory outside the repo.
 4. Read every checker result with `/statechart`. Do not treat raw TLC output as the report.
 5. If `/statechart` cannot find TLC, install a Java 11+ runtime and set `TLA2TOOLS` to a `tla2tools.jar` (this repo last ran TLC 2.19 / TLA+ tools v1.7.4). Then rerun `/statechart`.
 6. Replay any counterexample with `replay-stale-post.js`.
 
-Expected current result: `/statechart` reports `PostOnlyCurrentHead` and `NoOlderOverwrite` broken, with the paths above. `TypeOK`, `SkipWhenHeadMoved`, and `NoDeadlock` hold.
+Expected current result: `/statechart` reports `PostOnlyCurrentHead` and `NoOlderOverwrite` broken, with the paths above. `TypeOK`, `SkipWhenHeadMoved`, `CheckedOnlyWhenHeadMatched`, and `NoDeadlock` hold. On `StaleReviewBroken.tla`, `CheckedOnlyWhenHeadMatched` also breaks, because a moved head can still reach `checked`.
 
 ## When the code changes
 

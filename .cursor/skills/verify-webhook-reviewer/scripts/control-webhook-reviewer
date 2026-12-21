@@ -56,6 +56,40 @@ wait_for_health() {
   return 1
 }
 
+stop_pid() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 0
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    sleep 0.2
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+}
+
+stop_run_processes() {
+  local dir="$1"
+  local redis_port=""
+  if [[ -f "$dir/state.env" ]]; then
+    # shellcheck disable=SC1091
+    source "$dir/state.env"
+    redis_port="${REDIS_PORT:-}"
+  elif [[ -f "$dir/redis.port" ]]; then
+    redis_port="$(cat "$dir/redis.port")"
+  fi
+
+  if [[ -f "$dir/server.pid" ]]; then
+    stop_pid "$(cat "$dir/server.pid")"
+  fi
+
+  if [[ -n "$redis_port" ]]; then
+    redis-cli -p "$redis_port" shutdown nosave >/dev/null 2>&1 || true
+  fi
+
+  if [[ -f "$dir/redis.pid" ]]; then
+    stop_pid "$(cat "$dir/redis.pid")"
+  fi
+}
+
 cmd_launch() {
   need_cmd node
   need_cmd curl
@@ -71,8 +105,14 @@ cmd_launch() {
   if [[ -f "$dir/state.env" ]]; then
     die "VERIFY_RUN_ID=$RUN_ID is already launched; cleanup first or pick a new id"
   fi
+  if [[ -d "$dir" ]]; then
+    stop_run_processes "$dir"
+    rm -rf "$dir"
+  fi
 
   mkdir -p "$dir/redis" "$evidence" "$REPO_ROOT/logs"
+  local launch_ok=0
+  trap 'if [[ "$launch_ok" -eq 0 ]]; then stop_run_processes "$dir"; rm -rf "$dir"; fi' EXIT
 
   if [[ ! -d "$REPO_ROOT/node_modules" ]]; then
     (cd "$REPO_ROOT" && npm install)
@@ -102,6 +142,8 @@ cmd_launch() {
     used_dummy_openai=0
   fi
 
+  echo "$redis_port" >"$dir/redis.port"
+
   redis-server \
     --port "$redis_port" \
     --bind 127.0.0.1 \
@@ -116,7 +158,8 @@ cmd_launch() {
 
   (
     cd "$REPO_ROOT"
-    PORT="$app_port" \
+    exec env \
+      PORT="$app_port" \
       HOST="127.0.0.1" \
       GH_TOKEN="$gh_token" \
       OPENAI_API_KEY="$openai_key" \
@@ -150,6 +193,8 @@ USED_DUMMY_GITHUB=$used_dummy_github
 USED_DUMMY_OPENAI=$used_dummy_openai
 EOF
 
+  launch_ok=1
+  trap - EXIT
   echo "launched run=$RUN_ID url=http://127.0.0.1:$app_port redis=127.0.0.1:$redis_port evidence=$evidence"
 }
 
@@ -331,32 +376,7 @@ cmd_cleanup() {
     return 0
   fi
 
-  if [[ -f "$dir/server.pid" ]]; then
-    local server_pid
-    server_pid="$(cat "$dir/server.pid")"
-    if kill -0 "$server_pid" 2>/dev/null; then
-      kill "$server_pid" 2>/dev/null || true
-      sleep 0.2
-      kill -9 "$server_pid" 2>/dev/null || true
-    fi
-  fi
-
-  if [[ -f "$dir/state.env" ]]; then
-    # shellcheck disable=SC1091
-    source "$dir/state.env"
-    if [[ -n "${REDIS_PORT:-}" ]]; then
-      redis-cli -p "$REDIS_PORT" shutdown nosave >/dev/null 2>&1 || true
-    fi
-  fi
-
-  if [[ -f "$dir/redis.pid" ]]; then
-    local redis_pid
-    redis_pid="$(cat "$dir/redis.pid")"
-    if kill -0 "$redis_pid" 2>/dev/null; then
-      kill "$redis_pid" 2>/dev/null || true
-    fi
-  fi
-
+  stop_run_processes "$dir"
   rm -rf "$dir"
   echo "cleanup done run=$RUN_ID evidence_kept=$(evidence_dir)"
 }

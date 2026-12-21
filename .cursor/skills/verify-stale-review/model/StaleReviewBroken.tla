@@ -12,9 +12,10 @@ VARIABLES
     seen,
     comment,
     postedHead,
+    recheckedHead,
     pushed
 
-vars == <<head, pc, seen, comment, postedHead, pushed>>
+vars == <<head, pc, seen, comment, postedHead, recheckedHead, pushed>>
 
 Pcs == {"idle", "fetched", "reviewed", "checked", "posted", "skipped"}
 
@@ -24,6 +25,7 @@ Init ==
     /\ seen = [w \in Workers |-> 0]
     /\ comment = 0
     /\ postedHead = [w \in Workers |-> 0]
+    /\ recheckedHead = [w \in Workers |-> 0]
     /\ pushed = FALSE
 
 PushHead ==
@@ -31,21 +33,22 @@ PushHead ==
     /\ head = 1
     /\ head' = 2
     /\ pushed' = TRUE
-    /\ UNCHANGED <<pc, seen, comment, postedHead>>
+    /\ UNCHANGED <<pc, seen, comment, postedHead, recheckedHead>>
 
 FetchHead(w) ==
     /\ pc[w] = "idle"
     /\ pc' = [pc EXCEPT ![w] = "fetched"]
     /\ seen' = [seen EXCEPT ![w] = head]
-    /\ UNCHANGED <<head, comment, postedHead, pushed>>
+    /\ UNCHANGED <<head, comment, postedHead, recheckedHead, pushed>>
 
 FinishReview(w) ==
     /\ pc[w] = "fetched"
     /\ pc' = [pc EXCEPT ![w] = "reviewed"]
-    /\ UNCHANGED <<head, seen, comment, postedHead, pushed>>
+    /\ UNCHANGED <<head, seen, comment, postedHead, recheckedHead, pushed>>
 
 RecheckHead(w) ==
     /\ pc[w] = "reviewed"
+    /\ recheckedHead' = [recheckedHead EXCEPT ![w] = head]
     /\ pc' = [pc EXCEPT ![w] = "checked"]
     /\ UNCHANGED <<head, seen, comment, postedHead, pushed>>
 
@@ -54,7 +57,7 @@ PostComment(w) ==
     /\ comment' = seen[w]
     /\ postedHead' = [postedHead EXCEPT ![w] = head]
     /\ pc' = [pc EXCEPT ![w] = "posted"]
-    /\ UNCHANGED <<head, seen, pushed>>
+    /\ UNCHANGED <<head, seen, recheckedHead, pushed>>
 
 Done ==
     /\ \A w \in Workers: pc[w] \in {"posted", "skipped"}
@@ -77,7 +80,13 @@ NoOlderOverwrite ==
 
 SkipWhenHeadMoved ==
     \A w \in Workers:
-        (pc[w] = "skipped") => (seen[w] # 0)
+        (pc[w] = "skipped") =>
+            /\ recheckedHead[w] # 0
+            /\ recheckedHead[w] # seen[w]
+
+CheckedOnlyWhenHeadMatched ==
+    \A w \in Workers:
+        (pc[w] \in {"checked", "posted"}) => (recheckedHead[w] = seen[w])
 
 TypeOK ==
     /\ head \in {1, 2}
@@ -87,5 +96,6 @@ TypeOK ==
          /\ pc[w] \in Pcs
          /\ seen[w] \in {0, 1, 2}
          /\ postedHead[w] \in {0, 1, 2}
+         /\ recheckedHead[w] \in {0, 1, 2}
 
 =============================================================================
