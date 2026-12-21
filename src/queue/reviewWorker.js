@@ -9,6 +9,7 @@ const AIReviewer = require("../services/aiReviewer");
 const aiReviewer = new AIReviewer();
 const { formatReviewsAsMarkdown } = require("../utils/commentFormatter");
 const MAX_COMMENT_LENGTH = 60000;
+const NO_ISSUES_COMMENT = "## 🤖 AI Code Review\n\nNo issues found in the latest review.";
 
 function validateJobData(data) {
     if (
@@ -36,6 +37,9 @@ async function processReview(job) {
 
     logger.info("Processing review job", { jobId: job.id, owner, repo, prNumber });
 
+    const pullRequest = await services.getPullRequest(owner, repo, prNumber);
+    const reviewedHeadSha = pullRequest && pullRequest.headSha;
+
     // Phase 1: Fetch and filter files.
     const files = await services.getPRFiles(owner, repo, prNumber);
 
@@ -59,43 +63,64 @@ async function processReview(job) {
         skippedInvalid: files.length - validFiles.length,
     });
 
+    let commentBody = "";
+
     if (filesToReview.length === 0) {
         logger.info("No files eligible for review", { jobId: job.id, pr: prNumber, repo });
-        return;
-    }
+    } else {
+        // Phase 2: Analyze and review each file in parallel.
+        const reviewPromises = filesToReview.map(async (file) => {
+            const analysis = diffParser.analyzeDiff(file.patch, file.filename);
+            return aiReviewer.reviewCode(file, analysis);
+        });
 
-    // Phase 2: Analyze and review each file in parallel.
-    const reviewPromises = filesToReview.map(async (file) => {
-        const analysis = diffParser.analyzeDiff(file.patch, file.filename);
-        return aiReviewer.reviewCode(file, analysis);
-    });
+        const results = await Promise.allSettled(reviewPromises);
+        const reviews = results
+            .filter(result => result.status === "fulfilled" && !result.value.reviewFailed)
+            .map(result => result.value);
+        const failedCount = results.length - reviews.length;
 
-    const results = await Promise.allSettled(reviewPromises);
-    const reviews = results
-        .filter(result => result.status === "fulfilled" && !result.value.reviewFailed)
-        .map(result => result.value);
-    const failedCount = results.length - reviews.length;
+        logger.info("Reviews completed", {
+            jobId: job.id,
+            total: filesToReview.length,
+            succeeded: reviews.length,
+            failed: failedCount,
+        });
 
-    logger.info("Reviews completed", {
-        jobId: job.id,
-        total: filesToReview.length,
-        succeeded: reviews.length,
-        failed: failedCount,
-    });
+        // Phase 3: Format and post PR comment if issues found.
+        commentBody = formatReviewsAsMarkdown(reviews);
 
-    // Phase 3: Format and post PR comment if issues found.
-    let commentBody = formatReviewsAsMarkdown(reviews);
-
-    if (failedCount > 0) {
-        const failureNotice = `⚠️ **${failedCount} file(s) could not be reviewed** due to processing errors.`;
-        commentBody = commentBody
-            ? `${commentBody}\n\n---\n${failureNotice}`
-            : `## 🤖 AI Code Review\n\n${failureNotice}`;
+        if (failedCount > 0) {
+            const failureNotice = `⚠️ **${failedCount} file(s) could not be reviewed** due to processing errors.`;
+            commentBody = commentBody
+                ? `${commentBody}\n\n---\n${failureNotice}`
+                : `## 🤖 AI Code Review\n\n${failureNotice}`;
+        }
     }
 
     if (!commentBody) {
-        logger.info("No issues found; PR comment not posted", { jobId: job.id, pr: prNumber, repo });
-        return;
+        const existingComment = await services.findExistingReviewComment(owner, repo, prNumber);
+        if (!existingComment) {
+            logger.info("No issues found; PR comment not posted", { jobId: job.id, pr: prNumber, repo });
+            return;
+        }
+
+        commentBody = NO_ISSUES_COMMENT;
+        logger.info("No issues found; updating existing review comment", { jobId: job.id, pr: prNumber, repo });
+    }
+
+    if (reviewedHeadSha) {
+        const latestPullRequest = await services.getPullRequest(owner, repo, prNumber);
+        if (!latestPullRequest || latestPullRequest.headSha !== reviewedHeadSha) {
+            logger.info("Skipping stale review comment", {
+                jobId: job.id,
+                pr: prNumber,
+                repo,
+                reviewedHeadSha,
+                currentHeadSha: latestPullRequest && latestPullRequest.headSha,
+            });
+            return;
+        }
     }
 
     await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));

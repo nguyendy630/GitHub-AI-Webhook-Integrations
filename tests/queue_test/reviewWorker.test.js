@@ -1,6 +1,8 @@
 const mockWorkerConstructor = jest.fn();
 const mockGetPRFiles = jest.fn();
+const mockGetPullRequest = jest.fn();
 const mockPostPRComment = jest.fn();
+const mockFindExistingReviewComment = jest.fn();
 const mockAnalyzeDiff = jest.fn();
 const mockShouldReviewFile = jest.fn();
 const mockReviewCode = jest.fn();
@@ -13,7 +15,12 @@ jest.mock("bullmq", () => ({
     },
 }));
 jest.mock("../../src/queue/redisConnection", () => ({ connection: { host: "localhost", port: 6379 } }));
-jest.mock("../../src/services/services", () => ({ getPRFiles: mockGetPRFiles, postPRComment: mockPostPRComment }));
+jest.mock("../../src/services/services", () => ({
+    getPRFiles: mockGetPRFiles,
+    getPullRequest: mockGetPullRequest,
+    postPRComment: mockPostPRComment,
+    findExistingReviewComment: mockFindExistingReviewComment,
+}));
 jest.mock("../../src/services/diffParser", () => ({ analyzeDiff: mockAnalyzeDiff }));
 jest.mock("../../src/services/aiReviewer", () => jest.fn().mockImplementation(() => ({
     shouldReviewFile: mockShouldReviewFile,
@@ -36,6 +43,8 @@ describe("reviewWorker", () => {
         jest.clearAllMocks();
         mockShouldReviewFile.mockReturnValue(true);
         mockAnalyzeDiff.mockReturnValue({});
+        mockFindExistingReviewComment.mockResolvedValue(null);
+        mockGetPullRequest.mockResolvedValue({ headSha: "sha-current" });
     });
 
     it("configures concurrency and rate limiting on the Worker", () => {
@@ -49,6 +58,7 @@ describe("reviewWorker", () => {
     it("rejects invalid job data before calling GitHub", async () => {
         await expect(processReview({ id: "1", data: { owner: "me" } })).rejects.toThrow("Invalid review job data");
         expect(mockGetPRFiles).not.toHaveBeenCalled();
+        expect(mockGetPullRequest).not.toHaveBeenCalled();
     });
 
     it("does not post when no valid files are selected", async () => {
@@ -57,7 +67,23 @@ describe("reviewWorker", () => {
         await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
 
         expect(mockShouldReviewFile).not.toHaveBeenCalled();
+        expect(mockFindExistingReviewComment).toHaveBeenCalledWith("me", "project", 2);
         expect(mockPostPRComment).not.toHaveBeenCalled();
+    });
+
+    it("updates the existing review comment when a later push has no reviewable files", async () => {
+        mockGetPRFiles.mockResolvedValue([{ filename: "README.md", patch: "+docs", additions: 1 }]);
+        mockShouldReviewFile.mockReturnValue(false);
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: "<!-- ai-code-review -->\nold findings" });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).toHaveBeenCalledWith(
+            "me",
+            "project",
+            2,
+            expect.stringContaining("No issues found in the latest review."),
+        );
     });
 
     it("posts successful reviews and reports per-file failures", async () => {
@@ -89,7 +115,24 @@ describe("reviewWorker", () => {
 
         await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
 
+        expect(mockFindExistingReviewComment).toHaveBeenCalledWith("me", "project", 2);
         expect(mockPostPRComment).not.toHaveBeenCalled();
+    });
+
+    it("updates the existing review comment when a re-review finds no issues", async () => {
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "none" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("");
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: "<!-- ai-code-review -->\nold findings" });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).toHaveBeenCalledWith(
+            "me",
+            "project",
+            2,
+            expect.stringContaining("No issues found in the latest review."),
+        );
     });
 
     it("reports AI fallback reviews as failures", async () => {
@@ -122,5 +165,18 @@ describe("reviewWorker", () => {
         const postedBody = mockPostPRComment.mock.calls[0][3];
         expect(postedBody.length).toBeLessThanOrEqual(60000);
         expect(postedBody).toContain("Review truncated");
+    });
+
+    it("does not overwrite a newer review when the PR head moved", async () => {
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("stale review");
+        mockGetPullRequest
+            .mockResolvedValueOnce({ headSha: "sha-old" })
+            .mockResolvedValueOnce({ headSha: "sha-new" });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).not.toHaveBeenCalled();
     });
 });
