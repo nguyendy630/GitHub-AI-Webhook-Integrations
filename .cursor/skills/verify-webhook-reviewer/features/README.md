@@ -6,7 +6,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 
 - Launch with `VERIFY_RUN_ID` set and `.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer launch`.
 - Run `control-webhook-reviewer doctor` and require `doctor ok` for this run's URL.
-- Use this run's private Redis and HTTP port from launch output. Do not drive port 3000 or Redis 6379 unless this run started them.
+- Use this run's private Redis and HTTP port from launch output. Both listen on `127.0.0.1`. Do not drive port 3000 or Redis 6379 unless this run started them.
 - Never drive an instance that was not started by this verification run.
 
 ## Driving conventions

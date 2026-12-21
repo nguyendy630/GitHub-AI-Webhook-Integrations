@@ -18,14 +18,16 @@ export VERIFY_RUN_ID="run-$(date +%s)-$RANDOM"
 .cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer launch
 ```
 
-Launch starts a private Redis on a free local port and `node src/server.js` on another free port. It waits until `GET /health` returns JSON with `"status":"Healthy"`. Ready means that health response, not merely that Node started.
+Launch starts a private Redis on a free local port and `node src/server.js` on another free port, both bound to `127.0.0.1`. It waits until `GET /health` returns JSON with `"status":"Healthy"`. Ready means that health response, not merely that Node started.
 
 Required local tools: `node`, `npm`, `curl`, `openssl`, `python3`, `redis-server`, `redis-cli`. If `node_modules` is missing, launch runs `npm install`.
 
 Environment:
 
-- `GH_WEBHOOK` signs verification requests. If unset, launch uses the verification secret `verify-webhook-secret`.
-- `GH_TOKEN` and `OPENAI_API_KEY` are required for process start because `GithubService` and `AIReviewer` throw without them. If unset, launch uses dummy values `verify-dummy-token` and `verify-dummy-key`. Dummy credentials can prove ingress, signature checks, ping handling, and enqueue. They cannot prove a live GitHub review comment.
+- `GH_WEBHOOK` signs verification requests. If unset, launch generates a random secret for that run and stores it in the run state file.
+- Launch binds the HTTP server with `HOST=127.0.0.1`. Doctor fails if the verification port accepts a non-loopback connection.
+- `GH_TOKEN` and `OPENAI_API_KEY` are required for process start because `GithubService` and `AIReviewer` throw without them. Launch uses dummy values `verify-dummy-token` and `verify-dummy-key` by default, even when real credentials are present in the ambient environment. Dummy credentials can prove ingress, signature checks, ping handling, and enqueue. They cannot prove a live GitHub review comment.
+- Set `VERIFY_USE_REAL_CREDENTIALS=1` only for live comment proof. That mode requires ambient `GH_TOKEN` and `OPENAI_API_KEY`.
 - `REDIS_URL` is ignored during launch. Each run gets its own Redis.
 
 Two instances can run side by side. Give each a different `VERIFY_RUN_ID`. Launch picks free ports and a private Redis directory under `/tmp/verify-webhook-reviewer/$VERIFY_RUN_ID`. Never drive an instance this run did not start. Never attach to a shared Redis on `6379` or a server already listening on `3000`.
@@ -38,7 +40,7 @@ Teardown is Cleanup below.
 .cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer doctor
 ```
 
-Doctor is read-only. It checks that this run's server PID and Redis PID are alive, `GET /health` is Healthy, and Redis answers `PONG`. Run doctor first whenever a drive looks wrong. If doctor reports dummy GitHub or OpenAI credentials, do not claim a live PR comment was posted.
+Doctor is read-only. It checks that this run's server PID and Redis PID are alive, `GET /health` is Healthy, Redis answers `PONG`, and the HTTP port is bound to loopback. Run doctor first whenever a drive looks wrong. If doctor reports dummy GitHub or OpenAI credentials, do not claim a live PR comment was posted.
 
 ## Drive
 
@@ -84,7 +86,7 @@ Proof standards:
 - Capture the request outcome and the resulting state: status, body, and when relevant the server log or Redis keys.
 - A `200` from `/api/webhooks` only proves verify-and-ack. For `pull_request` `opened`/`synchronize`/`reopened`, also show `PR review job enqueued` in the log or `bull:pr-review:*` keys in Redis.
 - Dummy GitHub credentials cause the worker to fail later with `Bad credentials`. That failure does not undo a successful enqueue proof, and it is not proof that a review comment was posted.
-- Live comment proof requires real `GH_TOKEN`, `OPENAI_API_KEY`, and a real pull request. If those are missing, report the unmet precondition. Do not weaken the journey.
+- Live comment proof requires `VERIFY_USE_REAL_CREDENTIALS=1`, real `GH_TOKEN`, real `OPENAI_API_KEY`, and a real pull request. If those are missing, report the unmet precondition. Do not weaken the journey.
 
 ## Cleanup
 

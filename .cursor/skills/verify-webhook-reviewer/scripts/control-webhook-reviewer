@@ -82,13 +82,25 @@ cmd_launch() {
   redis_port="$(pick_port)"
   app_port="$(pick_port)"
 
-  local webhook_secret="${GH_WEBHOOK:-verify-webhook-secret}"
-  local gh_token="${GH_TOKEN:-verify-dummy-token}"
-  local openai_key="${OPENAI_API_KEY:-verify-dummy-key}"
-  local used_dummy_github=0
-  local used_dummy_openai=0
-  [[ -n "${GH_TOKEN:-}" ]] || used_dummy_github=1
-  [[ -n "${OPENAI_API_KEY:-}" ]] || used_dummy_openai=1
+  local webhook_secret="${GH_WEBHOOK:-}"
+  if [[ -z "$webhook_secret" ]]; then
+    webhook_secret="$(openssl rand -hex 32)"
+  fi
+
+  # Default to dummy credentials so a verification launch cannot spend ambient
+  # GitHub or OpenAI secrets. Live comment proof must opt in.
+  local gh_token="verify-dummy-token"
+  local openai_key="verify-dummy-key"
+  local used_dummy_github=1
+  local used_dummy_openai=1
+  if [[ "${VERIFY_USE_REAL_CREDENTIALS:-}" == "1" ]]; then
+    [[ -n "${GH_TOKEN:-}" ]] || die "VERIFY_USE_REAL_CREDENTIALS=1 requires GH_TOKEN"
+    [[ -n "${OPENAI_API_KEY:-}" ]] || die "VERIFY_USE_REAL_CREDENTIALS=1 requires OPENAI_API_KEY"
+    gh_token="$GH_TOKEN"
+    openai_key="$OPENAI_API_KEY"
+    used_dummy_github=0
+    used_dummy_openai=0
+  fi
 
   redis-server \
     --port "$redis_port" \
@@ -105,6 +117,7 @@ cmd_launch() {
   (
     cd "$REPO_ROOT"
     PORT="$app_port" \
+      HOST="127.0.0.1" \
       GH_TOKEN="$gh_token" \
       OPENAI_API_KEY="$openai_key" \
       GH_WEBHOOK="$webhook_secret" \
@@ -121,6 +134,7 @@ cmd_launch() {
     die "server did not become healthy on port $app_port"
   fi
 
+  umask 077
   cat >"$dir/state.env" <<EOF
 RUN_ID=$(printf '%q' "$RUN_ID")
 REPO_ROOT=$(printf '%q' "$REPO_ROOT")
@@ -157,9 +171,67 @@ cmd_doctor() {
 
   redis-cli -p "$REDIS_PORT" ping | grep -q PONG || die "redis ping failed"
 
-  if command -v ss >/dev/null 2>&1; then
-    ss -ltnp | grep -q ":$APP_PORT" || die "nothing is listening on app port $APP_PORT"
-  fi
+  python3 - "$APP_PORT" <<'PY' || die "app port is not bound to 127.0.0.1"
+import socket, sys
+port = int(sys.argv[1])
+sock = socket.socket()
+sock.settimeout(1)
+try:
+    sock.connect(("127.0.0.1", port))
+except OSError:
+    raise SystemExit(1)
+finally:
+    sock.close()
+PY
+
+  python3 - "$APP_PORT" <<'PY' || die "app port is reachable off loopback"
+import os, socket, sys
+port = int(sys.argv[1])
+hex_port = f"{port:04X}"
+
+def linux_listen_addrs(path):
+    addrs = []
+    try:
+        with open(path) as fh:
+            next(fh)
+            for line in fh:
+                parts = line.split()
+                local, state = parts[1], parts[3]
+                ip_hex, port_hex = local.split(":")
+                if port_hex.upper() != hex_port or state != "0A":
+                    continue
+                raw = bytes.fromhex(ip_hex)
+                if len(raw) == 4:
+                    addrs.append(socket.inet_ntoa(raw[::-1]))
+    except OSError:
+        return None
+    return addrs
+
+addrs = linux_listen_addrs("/proc/net/tcp")
+if addrs is not None:
+    if not addrs or any(addr != "127.0.0.1" for addr in addrs):
+        raise SystemExit(1)
+    raise SystemExit(0)
+
+hostname = socket.gethostname()
+candidates = set()
+try:
+    candidates.update(socket.gethostbyname_ex(hostname)[2])
+except OSError:
+    pass
+for addr in sorted(candidates):
+    if addr.startswith("127."):
+        continue
+    sock = socket.socket()
+    sock.settimeout(0.3)
+    try:
+        sock.connect((addr, port))
+    except OSError:
+        continue
+    finally:
+        sock.close()
+    raise SystemExit(1)
+PY
 
   echo "doctor ok run=$RUN_ID url=$BASE_URL pid=$server_pid redis=$REDIS_PORT dummy_github=$USED_DUMMY_GITHUB dummy_openai=$USED_DUMMY_OPENAI"
 }
@@ -297,6 +369,8 @@ Environment:
   VERIFY_RUN_ID                 required unique id for this run
   VERIFY_STATE_ROOT             default /tmp/verify-webhook-reviewer
   VERIFY_EVIDENCE_ROOT          default /tmp/verify-webhook-reviewer-evidence
+  VERIFY_USE_REAL_CREDENTIALS   set to 1 to pass ambient GH_TOKEN and OPENAI_API_KEY
+  GH_WEBHOOK                    optional; launch generates a random secret when unset
 
 Commands:
   launch
