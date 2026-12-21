@@ -72,24 +72,26 @@ def extract_functions(text):
             i += 1
     return funcs
 
+def expand_calls(body, funcs, expanding):
+    parts = []
+    last = 0
+    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", body):
+        callee = match.group(1)
+        if callee not in funcs or callee in expanding:
+            continue
+        parts.append(body[last:match.start()])
+        expanding.add(callee)
+        parts.append(expand_calls(funcs[callee], funcs, expanding))
+        expanding.remove(callee)
+        last = match.start()
+    parts.append(body[last:])
+    return "".join(parts)
+
 def reachable_source(text):
     funcs = extract_functions(text)
     if "processReview" not in funcs:
         return None
-    seen = set()
-    stack = ["processReview"]
-    bodies = []
-    while stack:
-        name = stack.pop()
-        if name in seen or name not in funcs:
-            continue
-        seen.add(name)
-        body = funcs[name]
-        bodies.append(body)
-        for callee in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", body):
-            if callee in funcs and callee not in seen:
-                stack.append(callee)
-    return "\n".join(bodies)
+    return expand_calls(funcs["processReview"], funcs, {"processReview"})
 
 text = strip_comments(pathlib.Path(sys.argv[1]).read_text())
 body = reachable_source(text)

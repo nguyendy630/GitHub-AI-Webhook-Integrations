@@ -82,7 +82,7 @@ These findings were confirmed at the sync commit above. Unit test `does not over
 .cursor/skills/verify-stale-review/scripts/check-code-sync.sh
 ```
 
-`SYNC_OK` means `processReview` still does the first `getPullRequest`, a second `getPullRequest` into `latestPullRequest`, skips with a return when `headSha` differs, then posts. The check follows helpers that `processReview` actually calls, so a sequence left in comments or an unused function does not count. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
+`SYNC_OK` means `processReview` still does the first `getPullRequest`, a second `getPullRequest` into `latestPullRequest`, skips with a return when `headSha` differs, then posts. The check expands helpers at the call sites `processReview` actually uses, so a sequence left in comments or an unused function does not count, and helper order follows the calls. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
 
 3. Copy the `.tla` and `.cfg` files into a new empty scratch directory outside the repo.
 4. Read every checker result with `/statechart`. Do not treat raw TLC output as the report.
