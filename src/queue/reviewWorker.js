@@ -90,7 +90,13 @@ function commentSnapshotChanged(previousComment, latestComment) {
     if (!previousComment && !latestComment) {
         return false;
     }
-    if (!previousComment || !latestComment) {
+    // The previous comment was deleted while this job ran. Allow postPRComment
+    // to recreate it instead of dropping a completed review.
+    if (previousComment && !latestComment) {
+        return false;
+    }
+    // Another job posted the first review comment while this one was running.
+    if (!previousComment && latestComment) {
         return true;
     }
     if (previousComment.id !== latestComment.id) {
