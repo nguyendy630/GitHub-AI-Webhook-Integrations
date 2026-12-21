@@ -6,7 +6,9 @@
 const Module = require("module");
 const path = require("path");
 
+const fs = require("fs");
 const repoRoot = path.resolve(__dirname, "../../../..");
+const workerSourcePath = path.join(repoRoot, "src/queue/reviewWorker.js");
 
 let currentHead = "sha-old";
 let pullRequestImpl = async () => ({ headSha: currentHead });
@@ -47,6 +49,7 @@ Module._load = function patchedLoad(request) {
                 const sha = reviews[0] && reviews[0].reviewedHead ? reviews[0].reviewedHead : currentHead;
                 return `review for ${sha}`;
             },
+            parsePreviousFindings: () => ({}),
         };
     }
     if (request === "../utils/logger" || request.endsWith("/utils/logger")) {
@@ -111,6 +114,7 @@ async function replayOverlappingOverwrite() {
     };
 
     const worker = loadWorker();
+    const serialized = fs.readFileSync(workerSourcePath, "utf8").includes("withPrReviewLock");
     const oldJob = worker.processReview({
         id: "old",
         data: { owner: "me", repo: "project", prNumber: 2 },
@@ -118,12 +122,20 @@ async function replayOverlappingOverwrite() {
 
     await oldAtRecheck;
     currentHead = "sha-new";
-    await worker.processReview({
+    const newJob = worker.processReview({
         id: "new",
         data: { owner: "me", repo: "project", prNumber: 2 },
     });
-    releaseOldRecheck();
-    await oldJob;
+    if (serialized) {
+        // A per-PR lock makes awaiting the second job deadlock while the first
+        // job is paused in recheck. Release the first job, then wait for both.
+        releaseOldRecheck();
+        await Promise.all([oldJob, newJob]);
+    } else {
+        await newJob;
+        releaseOldRecheck();
+        await oldJob;
+    }
 
     const result = {
         path: "NoOlderOverwrite",
@@ -147,7 +159,12 @@ async function replayOverlappingOverwrite() {
         new Promise((_, reject) => setTimeout(() => reject(new Error("overlapping replay timed out; recheck pause never happened")), 2000)),
     ]);
     if (!olderOverwrite) {
-        console.error("REPLAY_MISS: the older-overwrite path did not reproduce on processReview");
+        const serialized = fs.readFileSync(workerSourcePath, "utf8").includes("withPrReviewLock");
+        if (serialized) {
+            console.error("REPLAY_MISS: overlapping jobs are serialized by withPrReviewLock; update the stale-review model before treating NoOlderOverwrite as still reproducible");
+        } else {
+            console.error("REPLAY_MISS: the older-overwrite path did not reproduce on processReview");
+        }
         process.exit(1);
     }
     console.log("REPLAY_OK: both counterexamples reproduced on processReview");

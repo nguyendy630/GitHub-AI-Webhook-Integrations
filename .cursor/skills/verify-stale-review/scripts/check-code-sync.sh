@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Confirm processReview still fetches the PR head, rechecks it, then posts.
+# Confirm reviewWorker.js still fetches the PR head, rechecks it, then posts.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -13,11 +13,11 @@ fi
 python3 - "$FILE" <<'PY'
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text()
-fn = re.search(r"async function processReview\(job\) \{([\s\S]*?)\n\}", text)
-if not fn:
+if not re.search(r"async function processReview\(job\) \{", text):
     print("SYNC_FAIL: processReview not found")
     sys.exit(1)
-body = fn.group(1)
+# The posting path may live in processReview or a helper it calls, such as runReviewJob.
+body = text
 needles = [
     ("fetch-head", "const pullRequest = await services.getPullRequest"),
     ("remember-sha", "reviewedHeadSha"),
@@ -45,11 +45,11 @@ order_ok = (
     and pull_fetches >= 2
 )
 if missing or not order_ok:
-    print("SYNC_FAIL: processReview no longer matches the stale-review model")
+    print("SYNC_FAIL: reviewWorker.js no longer matches the stale-review model")
     if missing:
         print("missing:", ", ".join(missing))
     if not order_ok:
         print("order: expected first getPullRequest, second getPullRequest, headSha compare, skip return, then postPRComment")
     sys.exit(1)
-print("SYNC_OK: processReview fetches head, rechecks with a fresh getPullRequest, skips on mismatch, then posts")
+print("SYNC_OK: reviewWorker.js fetches head, rechecks with a fresh getPullRequest, skips on mismatch, then posts")
 PY
