@@ -25,7 +25,7 @@ Required local tools: `node`, `npm`, `curl`, `openssl`, `python3`, `redis-server
 Environment:
 
 - `GH_WEBHOOK` signs verification requests. If unset, launch generates a random secret for that run and stores it in the run state file.
-- Launch binds the HTTP server with `HOST=127.0.0.1`. Doctor fails if the verification port accepts a non-loopback connection.
+- Launch binds the HTTP server with `HOST=127.0.0.1`. Doctor inspects the listen addresses and fails if the verification port is not loopback-only, or if it cannot confirm that bind.
 - `GH_TOKEN` and `OPENAI_API_KEY` are required for process start because `GithubService` and `AIReviewer` throw without them. Launch uses dummy values `verify-dummy-token` and `verify-dummy-key` by default, even when real credentials are present in the ambient environment. Dummy credentials can prove ingress, signature checks, ping handling, and enqueue. They cannot prove a live GitHub review comment.
 - Set `VERIFY_USE_REAL_CREDENTIALS=1` only for live comment proof. That mode requires ambient `GH_TOKEN` and `OPENAI_API_KEY`.
 - `REDIS_URL` is ignored during launch. Each run gets its own Redis.
@@ -40,7 +40,7 @@ Teardown is Cleanup below.
 .cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer doctor
 ```
 
-Doctor is read-only. It checks that this run's server PID and Redis PID are alive, `GET /health` is Healthy, Redis answers `PONG`, and the HTTP port is bound to loopback. Run doctor first whenever a drive looks wrong. If doctor reports dummy GitHub or OpenAI credentials, do not claim a live PR comment was posted.
+Doctor is read-only. It checks that this run's server PID and Redis PID are alive, `GET /health` is Healthy, Redis answers `PONG`, and the HTTP port is bound only to loopback. It reads listen addresses from `/proc`, `lsof`, or `netstat`, then probes local non-loopback addresses. If it cannot confirm a loopback-only bind, doctor fails. Run doctor first whenever a drive looks wrong. If doctor reports dummy GitHub or OpenAI credentials, do not claim a live PR comment was posted.
 
 ## Drive
 

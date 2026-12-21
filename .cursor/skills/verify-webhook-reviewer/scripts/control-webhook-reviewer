@@ -230,52 +230,168 @@ finally:
 PY
 
   python3 - "$APP_PORT" <<'PY' || die "app port is reachable off loopback"
-import os, socket, sys
+import os, re, socket, subprocess, sys
+
 port = int(sys.argv[1])
 hex_port = f"{port:04X}"
 
-def linux_listen_addrs(path):
-    addrs = []
+def is_loopback_addr(addr):
+    host = addr.strip().strip("[]")
+    if host in {"*", "0.0.0.0", "::", "::0"}:
+        return False
     try:
-        with open(path) as fh:
-            next(fh)
-            for line in fh:
-                parts = line.split()
-                local, state = parts[1], parts[3]
-                ip_hex, port_hex = local.split(":")
-                if port_hex.upper() != hex_port or state != "0A":
-                    continue
-                raw = bytes.fromhex(ip_hex)
-                if len(raw) == 4:
-                    addrs.append(socket.inet_ntoa(raw[::-1]))
+        packed = socket.inet_pton(socket.AF_INET, host)
+        return packed[0] == 127
     except OSError:
+        pass
+    try:
+        packed = socket.inet_pton(socket.AF_INET6, host)
+    except OSError:
+        return False
+    if packed == b"\x00" * 15 + b"\x01":
+        return True
+    if packed.startswith(b"\x00" * 10 + b"\xff\xff"):
+        return packed[12] == 127
+    return False
+
+def split_hostport(value):
+    text = value.strip()
+    if text.startswith("["):
+        host, raw_port = text[1:].rsplit("]:", 1) if "]:" in text else text[1:].rsplit("].", 1)
+        return host, int(raw_port)
+    if text.count(":") >= 2:
+        host, raw_port = text.rsplit(":", 1)
+        return host, int(raw_port)
+    if ":" in text:
+        host, raw_port = text.rsplit(":", 1)
+        return host, int(raw_port)
+    host, raw_port = text.rsplit(".", 1)
+    return host, int(raw_port)
+
+def parse_linux_addr(ip_hex):
+    raw = bytes.fromhex(ip_hex)
+    if len(raw) == 4:
+        return socket.inet_ntoa(raw[::-1])
+    if len(raw) == 16:
+        words = [raw[i:i + 4][::-1] for i in range(0, 16, 4)]
+        return socket.inet_ntop(socket.AF_INET6, b"".join(words))
+    raise ValueError(ip_hex)
+
+def linux_listen_addrs():
+    paths = ("/proc/net/tcp", "/proc/net/tcp6")
+    if not os.path.exists(paths[0]):
         return None
+    addrs = []
+    for path in paths:
+        try:
+            with open(path) as fh:
+                next(fh)
+                for line in fh:
+                    parts = line.split()
+                    local, state = parts[1], parts[3]
+                    ip_hex, port_hex = local.split(":")
+                    if port_hex.upper() != hex_port or state != "0A":
+                        continue
+                    addrs.append(parse_linux_addr(ip_hex))
+        except OSError:
+            if path == paths[0]:
+                return None
     return addrs
 
-addrs = linux_listen_addrs("/proc/net/tcp")
-if addrs is not None:
-    if not addrs or any(addr != "127.0.0.1" for addr in addrs):
-        raise SystemExit(1)
-    raise SystemExit(0)
+def command_listen_addrs(argv, matcher):
+    try:
+        proc = subprocess.run(argv, check=False, capture_output=True, text=True)
+    except OSError:
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    addrs = []
+    for line in proc.stdout.splitlines():
+        match = matcher(line)
+        if match is None:
+            continue
+        host, listen_port = match
+        if listen_port == port:
+            addrs.append(host)
+    return addrs
 
-hostname = socket.gethostname()
-candidates = set()
-try:
-    candidates.update(socket.gethostbyname_ex(hostname)[2])
-except OSError:
-    pass
-for addr in sorted(candidates):
-    if addr.startswith("127."):
-        continue
-    sock = socket.socket()
+def lsof_listen_addrs():
+    def matcher(line):
+        found = re.search(r"TCP\s+(\S+)\s+\(LISTEN\)", line)
+        if not found:
+            return None
+        try:
+            return split_hostport(found.group(1))
+        except ValueError:
+            return None
+    return command_listen_addrs(
+        ["lsof", "-nP", "-a", f"-iTCP:{port}", "-sTCP:LISTEN"],
+        matcher,
+    )
+
+def netstat_listen_addrs():
+    def matcher(line):
+        parts = line.split()
+        if len(parts) < 4 or parts[-1] != "LISTEN":
+            return None
+        if not parts[0].startswith("tcp"):
+            return None
+        try:
+            return split_hostport(parts[3])
+        except ValueError:
+            return None
+    addrs = command_listen_addrs(["netstat", "-an"], matcher)
+    if addrs is None:
+        addrs = command_listen_addrs(["netstat", "-an", "-p", "tcp"], matcher)
+    return addrs
+
+def local_non_loopback_addrs():
+    found = set()
+    probes = (
+        (socket.AF_INET, ("1.1.1.1", 80)),
+        (socket.AF_INET6, ("2001:4860:4860::8888", 80)),
+    )
+    for family, dest in probes:
+        sock = socket.socket(family, socket.SOCK_DGRAM)
+        try:
+            sock.connect(dest)
+            found.add(sock.getsockname()[0])
+        except OSError:
+            pass
+        finally:
+            sock.close()
+    hostname = socket.gethostname()
+    try:
+        for family, _, _, _, sockaddr in socket.getaddrinfo(hostname, None):
+            if family in (socket.AF_INET, socket.AF_INET6):
+                found.add(sockaddr[0])
+    except OSError:
+        pass
+    return sorted(addr for addr in found if not is_loopback_addr(addr.split("%")[0]))
+
+def reachable(addr):
+    family = socket.AF_INET6 if ":" in addr else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
     sock.settimeout(0.3)
     try:
         sock.connect((addr, port))
+        return True
     except OSError:
-        continue
+        return False
     finally:
         sock.close()
+
+addrs = linux_listen_addrs()
+if addrs is None:
+    addrs = lsof_listen_addrs()
+if addrs is None:
+    addrs = netstat_listen_addrs()
+if addrs is None or not addrs or any(not is_loopback_addr(addr) for addr in addrs):
     raise SystemExit(1)
+
+for addr in local_non_loopback_addrs():
+    if reachable(addr):
+        raise SystemExit(1)
 PY
 
   echo "doctor ok run=$RUN_ID url=$BASE_URL pid=$server_pid redis=$REDIS_PORT dummy_github=$USED_DUMMY_GITHUB dummy_openai=$USED_DUMMY_OPENAI"
