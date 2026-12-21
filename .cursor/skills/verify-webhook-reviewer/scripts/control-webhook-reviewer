@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+# Drive the GitHub AI webhook reviewer over HTTP for verification.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SKILL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SKILL_DIR/../../.." && pwd)"
+
+RUN_ID="${VERIFY_RUN_ID:-}"
+STATE_ROOT="${VERIFY_STATE_ROOT:-/tmp/verify-webhook-reviewer}"
+EVIDENCE_ROOT="${VERIFY_EVIDENCE_ROOT:-/tmp/verify-webhook-reviewer-evidence}"
+
+die() { echo "error: $*" >&2; exit 1; }
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing command: $1"
+}
+
+pick_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
+}
+
+state_dir() {
+  [[ -n "$RUN_ID" ]] || die "VERIFY_RUN_ID is required"
+  echo "$STATE_ROOT/$RUN_ID"
+}
+
+evidence_dir() {
+  [[ -n "$RUN_ID" ]] || die "VERIFY_RUN_ID is required"
+  echo "$EVIDENCE_ROOT/$RUN_ID"
+}
+
+load_state() {
+  local dir
+  dir="$(state_dir)"
+  [[ -f "$dir/state.env" ]] || die "no launch state for VERIFY_RUN_ID=$RUN_ID; run launch first"
+  # shellcheck disable=SC1091
+  source "$dir/state.env"
+}
+
+hmac_signature() {
+  local secret="$1"
+  local body="$2"
+  printf '%s' "$body" | openssl dgst -sha256 -hmac "$secret" | awk '{print "sha256="$NF}'
+}
+
+wait_for_health() {
+  local url="$1"
+  local i
+  for i in $(seq 1 50); do
+    if curl -sf "$url/health" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+cmd_launch() {
+  need_cmd node
+  need_cmd curl
+  need_cmd openssl
+  need_cmd python3
+  need_cmd redis-server
+  need_cmd redis-cli
+  [[ -n "$RUN_ID" ]] || die "VERIFY_RUN_ID is required"
+
+  local dir evidence
+  dir="$(state_dir)"
+  evidence="$(evidence_dir)"
+  if [[ -f "$dir/state.env" ]]; then
+    die "VERIFY_RUN_ID=$RUN_ID is already launched; cleanup first or pick a new id"
+  fi
+
+  mkdir -p "$dir/redis" "$evidence" "$REPO_ROOT/logs"
+
+  if [[ ! -d "$REPO_ROOT/node_modules" ]]; then
+    (cd "$REPO_ROOT" && npm install)
+  fi
+
+  local redis_port app_port
+  redis_port="$(pick_port)"
+  app_port="$(pick_port)"
+
+  local webhook_secret="${GH_WEBHOOK:-verify-webhook-secret}"
+  local gh_token="${GH_TOKEN:-verify-dummy-token}"
+  local openai_key="${OPENAI_API_KEY:-verify-dummy-key}"
+  local used_dummy_github=0
+  local used_dummy_openai=0
+  [[ -n "${GH_TOKEN:-}" ]] || used_dummy_github=1
+  [[ -n "${OPENAI_API_KEY:-}" ]] || used_dummy_openai=1
+
+  redis-server \
+    --port "$redis_port" \
+    --bind 127.0.0.1 \
+    --dir "$dir/redis" \
+    --dbfilename verify.rdb \
+    --daemonize yes \
+    --pidfile "$dir/redis.pid" \
+    --logfile "$dir/redis.log" \
+    --save ""
+
+  redis-cli -p "$redis_port" ping | grep -q PONG || die "redis did not become ready"
+
+  (
+    cd "$REPO_ROOT"
+    PORT="$app_port" \
+      GH_TOKEN="$gh_token" \
+      OPENAI_API_KEY="$openai_key" \
+      GH_WEBHOOK="$webhook_secret" \
+      REDIS_URL="redis://127.0.0.1:$redis_port" \
+      LOG_LEVEL="${LOG_LEVEL:-info}" \
+      node src/server.js
+  ) >"$dir/server.log" 2>&1 &
+  local server_pid=$!
+  echo "$server_pid" >"$dir/server.pid"
+
+  if ! wait_for_health "http://127.0.0.1:$app_port"; then
+    echo "server log:" >&2
+    cat "$dir/server.log" >&2 || true
+    die "server did not become healthy on port $app_port"
+  fi
+
+  cat >"$dir/state.env" <<EOF
+RUN_ID=$(printf '%q' "$RUN_ID")
+REPO_ROOT=$(printf '%q' "$REPO_ROOT")
+APP_PORT=$(printf '%q' "$app_port")
+REDIS_PORT=$(printf '%q' "$redis_port")
+BASE_URL=$(printf '%q' "http://127.0.0.1:$app_port")
+GH_WEBHOOK=$(printf '%q' "$webhook_secret")
+SERVER_PID=$(printf '%q' "$server_pid")
+REDIS_PID_FILE=$(printf '%q' "$dir/redis.pid")
+SERVER_LOG=$(printf '%q' "$dir/server.log")
+EVIDENCE_DIR=$(printf '%q' "$evidence")
+USED_DUMMY_GITHUB=$used_dummy_github
+USED_DUMMY_OPENAI=$used_dummy_openai
+EOF
+
+  echo "launched run=$RUN_ID url=http://127.0.0.1:$app_port redis=127.0.0.1:$redis_port evidence=$evidence"
+}
+
+cmd_doctor() {
+  load_state
+  need_cmd curl
+  need_cmd redis-cli
+
+  local server_pid redis_pid
+  server_pid="$(cat "$(state_dir)/server.pid")"
+  redis_pid="$(cat "$REDIS_PID_FILE")"
+
+  kill -0 "$server_pid" 2>/dev/null || die "server pid $server_pid is not running"
+  kill -0 "$redis_pid" 2>/dev/null || die "redis pid $redis_pid is not running"
+
+  local health
+  health="$(curl -sf "$BASE_URL/health")" || die "GET $BASE_URL/health failed"
+  echo "$health" | grep -q '"status":"Healthy"' || die "health body was not Healthy: $health"
+
+  redis-cli -p "$REDIS_PORT" ping | grep -q PONG || die "redis ping failed"
+
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltnp | grep -q ":$APP_PORT" || die "nothing is listening on app port $APP_PORT"
+  fi
+
+  echo "doctor ok run=$RUN_ID url=$BASE_URL pid=$server_pid redis=$REDIS_PORT dummy_github=$USED_DUMMY_GITHUB dummy_openai=$USED_DUMMY_OPENAI"
+}
+
+save_exchange() {
+  local name="$1"
+  local outfile
+  outfile="$(evidence_dir)/$name"
+  mkdir -p "$(evidence_dir)"
+  cat >"$outfile"
+  echo "$outfile"
+}
+
+cmd_http() {
+  load_state
+  local method="${1:-}"
+  local path="${2:-}"
+  shift 2 || true
+  [[ -n "$method" && -n "$path" ]] || die "usage: http METHOD PATH [--body JSON] [--event NAME] [--sign] [--omit-signature] [--bad-signature] [--delivery ID] [--evidence NAME]"
+
+  local body="" event="" delivery="verify-$RUN_ID" sign=0 omit=0 bad=0 evidence_name=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --body) body="$2"; shift 2 ;;
+      --event) event="$2"; shift 2 ;;
+      --delivery) delivery="$2"; shift 2 ;;
+      --sign) sign=1; shift ;;
+      --omit-signature) omit=1; shift ;;
+      --bad-signature) bad=1; shift ;;
+      --evidence) evidence_name="$2"; shift 2 ;;
+      *) die "unknown http flag: $1" ;;
+    esac
+  done
+
+  local url="$BASE_URL$path"
+  local tmp
+  tmp="$(mktemp)"
+  local curl_args=(-sS -D "$tmp.headers" -o "$tmp.body" -X "$method" "$url")
+  if [[ "$method" == "POST" ]]; then
+    curl_args+=(-H "Content-Type: application/json" -H "X-GitHub-Delivery: $delivery")
+    [[ -n "$event" ]] && curl_args+=(-H "X-GitHub-Event: $event")
+    if [[ "$omit" -eq 0 ]]; then
+      if [[ "$bad" -eq 1 ]]; then
+        curl_args+=(-H "X-Hub-Signature-256: sha256=deadbeef")
+      elif [[ "$sign" -eq 1 ]]; then
+        curl_args+=(-H "X-Hub-Signature-256: $(hmac_signature "$GH_WEBHOOK" "$body")")
+      fi
+    fi
+    curl_args+=(--data "$body")
+  fi
+
+  local status
+  set +e
+  curl "${curl_args[@]}"
+  local curl_rc=$?
+  set -e
+  status="$(awk 'NR==1 {print $2}' "$tmp.headers")"
+
+  {
+    echo "METHOD $method"
+    echo "URL $url"
+    echo "EVENT ${event:-}"
+    echo "DELIVERY $delivery"
+    echo "STATUS $status"
+    echo "----- response headers -----"
+    cat "$tmp.headers"
+    echo "----- response body -----"
+    cat "$tmp.body"
+    echo
+  } >"$tmp.exchange"
+
+  if [[ -n "$evidence_name" ]]; then
+    save_exchange "$evidence_name" <"$tmp.exchange" >/dev/null
+  fi
+
+  cat "$tmp.exchange"
+  rm -f "$tmp" "$tmp.headers" "$tmp.body" "$tmp.exchange"
+  [[ "$curl_rc" -eq 0 ]] || exit "$curl_rc"
+}
+
+cmd_logs() {
+  load_state
+  cat "$SERVER_LOG"
+}
+
+cmd_redis_keys() {
+  load_state
+  redis-cli -p "$REDIS_PORT" keys '*'
+}
+
+cmd_cleanup() {
+  [[ -n "$RUN_ID" ]] || die "VERIFY_RUN_ID is required"
+  local dir
+  dir="$(state_dir)"
+  if [[ ! -d "$dir" ]]; then
+    echo "cleanup: no state for run=$RUN_ID"
+    return 0
+  fi
+
+  if [[ -f "$dir/server.pid" ]]; then
+    local server_pid
+    server_pid="$(cat "$dir/server.pid")"
+    if kill -0 "$server_pid" 2>/dev/null; then
+      kill "$server_pid" 2>/dev/null || true
+      sleep 0.2
+      kill -9 "$server_pid" 2>/dev/null || true
+    fi
+  fi
+
+  if [[ -f "$dir/state.env" ]]; then
+    # shellcheck disable=SC1091
+    source "$dir/state.env"
+    if [[ -n "${REDIS_PORT:-}" ]]; then
+      redis-cli -p "$REDIS_PORT" shutdown nosave >/dev/null 2>&1 || true
+    fi
+  fi
+
+  if [[ -f "$dir/redis.pid" ]]; then
+    local redis_pid
+    redis_pid="$(cat "$dir/redis.pid")"
+    if kill -0 "$redis_pid" 2>/dev/null; then
+      kill "$redis_pid" 2>/dev/null || true
+    fi
+  fi
+
+  rm -rf "$dir"
+  echo "cleanup done run=$RUN_ID evidence_kept=$(evidence_dir)"
+}
+
+usage() {
+  cat <<'EOF'
+control-webhook-reviewer <command>
+
+Environment:
+  VERIFY_RUN_ID                 required unique id for this run
+  VERIFY_STATE_ROOT             default /tmp/verify-webhook-reviewer
+  VERIFY_EVIDENCE_ROOT          default /tmp/verify-webhook-reviewer-evidence
+
+Commands:
+  launch
+  doctor
+  http METHOD PATH [flags]
+  logs
+  redis-keys
+  cleanup
+EOF
+}
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+    launch) cmd_launch "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    http) cmd_http "$@" ;;
+    logs) cmd_logs "$@" ;;
+    redis-keys) cmd_redis_keys "$@" ;;
+    cleanup) cmd_cleanup "$@" ;;
+    ""|-h|--help) usage ;;
+    *) usage; die "unknown command: $cmd" ;;
+  esac
+}
+
+main "$@"

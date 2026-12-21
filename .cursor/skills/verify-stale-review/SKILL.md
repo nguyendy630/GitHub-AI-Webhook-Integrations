@@ -1,0 +1,109 @@
+---
+name: verify-stale-review
+description: Model-check processReview in src/queue/reviewWorker.js so a stale AI review cannot be posted after the pull request head moves. Use when changing reviewWorker.js, comment posting, worker concurrency, or the head SHA recheck.
+---
+
+# Verify stale review posting
+
+A review comment must describe the pull request's current head. If an older review is posted after a newer push, the PR shows findings for code that is no longer under review.
+
+This skill checks that promise for `processReview` in `src/queue/reviewWorker.js` with TLA+. Event order is the bug: two worker jobs, a moving head SHA, a recheck, and a comment post.
+
+## Property
+
+**PostOnlyCurrentHead.** When `processReview` calls `services.postPRComment`, the SHA it reviewed is still the PR head.
+
+**NoOlderOverwrite.** After a review of the newer head has been posted, a review of the older head must not replace it.
+
+Harm: a reviewer reads an AI comment for the previous commit, or a newer "no issues" / findings comment is overwritten by an older run.
+
+## What is covered
+
+- File: `src/queue/reviewWorker.js`
+- Function: `processReview`
+- Steps modeled as indivisible actions, matching the code:
+  - `FetchHead` → first `services.getPullRequest`, save `reviewedHeadSha`
+  - `FinishReview` → `getPRFiles`, `shouldReviewFile`, `analyzeDiff`, `reviewCode`, `formatReviewsAsMarkdown`
+  - `RecheckHead` → second `services.getPullRequest`; skip when `latestPullRequest.headSha !== reviewedHeadSha`
+  - `PostComment` → `services.postPRComment`
+  - `PushHead` → the PR head moves from `sha-old` to `sha-new`
+- Worker count: 2, matching `concurrency: 2` on the BullMQ worker
+- One head move
+
+Sync commit: `49cbc8679644300924533920f1c5963546b603d1`
+
+Move that commit forward only after you confirm this model still describes `processReview` at the new commit.
+
+## Bounds and assumptions
+
+- SHA values are abstracted to two ranks: old then new. More than one push is out of scope.
+- GitHub, Redis, and OpenAI are not modeled. `getPullRequest` is assumed to return the head at the moment of that call.
+- `postPRComment` is one step. The in-process comment lock in `src/services/services.js` is not modeled.
+- Jobs always have valid `owner`, `repo`, and `prNumber`.
+- A pass covers this model and these bounds, not the whole webhook server.
+
+## Current findings
+
+The current code **fails** both properties. Do not weaken the invariants to make them pass. Do not change product code unless asked.
+
+**PostOnlyCurrentHead.** Shortest path:
+
+1. Worker 1 fetches `sha-old`.
+2. Worker 1 finishes the review.
+3. Worker 1 rechecks and still sees `sha-old`.
+4. The PR head moves to `sha-new`.
+5. Worker 1 posts the `sha-old` review.
+
+The recheck and the post are separate steps. A push between them is invisible to `processReview`.
+
+**NoOlderOverwrite.** Shortest path:
+
+1. Worker 1 fetches, reviews, and rechecks `sha-old`.
+2. The PR head moves to `sha-new`.
+3. Worker 2 fetches, reviews, rechecks, and posts the `sha-new` review.
+4. Worker 1 posts the `sha-old` review on top.
+
+Replay both paths on the real `processReview` with:
+
+```bash
+node .cursor/skills/verify-stale-review/scripts/replay-stale-post.js
+```
+
+`REPLAY_OK` means the TLC paths happened in the real function. `REPLAY_FINDING` means `processReview` posted without the modeled recheck, or a path did not reproduce. If the sync check already failed, treat `REPLAY_FINDING` as the scratch or code break. If the sync check passed and a path does not reproduce, treat the model as wrong until the mismatch is explained.
+
+These findings were confirmed at the sync commit above. Unit test `does not overwrite a newer review when the PR head moved` only covers a head move *before* the recheck.
+
+## How to run
+
+1. Read `processReview` in `src/queue/reviewWorker.js`.
+2. Run the code sync check:
+
+```bash
+.cursor/skills/verify-stale-review/scripts/check-code-sync.sh
+```
+
+`SYNC_OK` means the function still fetches the head, rechecks `headSha`, then posts. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
+
+3. Copy the `.tla` and `.cfg` files into a new empty scratch directory outside the repo.
+4. Read every checker result with `/statechart`. Do not treat raw TLC output as the report.
+5. If `/statechart` cannot find TLC, install a Java 11+ runtime and set `TLA2TOOLS` to a `tla2tools.jar` (this repo last ran TLC 2.19 / TLA+ tools v1.7.4). Then rerun `/statechart`.
+6. Replay any counterexample with `replay-stale-post.js`.
+
+Expected current result: `/statechart` reports `PostOnlyCurrentHead` and `NoOlderOverwrite` broken, with the paths above. `TypeOK`, `SkipWhenHeadMoved`, and `NoDeadlock` hold.
+
+## When the code changes
+
+- If `processReview` adds another `await` between the recheck and `postPRComment`, add that step to the model.
+- If concurrency changes, change `Workers` in `model/StaleReview.cfg`.
+- If posting becomes conditional on the head SHA *inside* `postPRComment`, model that as part of `PostComment`.
+- After an intended fix, both invariants should hold, the replay script should stop reproducing the paths, and the sync commit should move forward.
+- A modeling error looks like a path the real `processReview` cannot take. A real bug is a path the replay script reproduces.
+
+## Helpers
+
+- `scripts/check-code-sync.sh` — confirms the covered function still matches the model.
+- `scripts/replay-stale-post.js` — replays the two counterexamples against `processReview`.
+- `model/StaleReview.tla` and `model/StaleReview.cfg` — current code.
+- `model/StaleReviewBroken.tla` — same model with the head SHA comparison removed.
+
+Keep the map honest after later edits with `/maintain-formal-verification-skill`.
