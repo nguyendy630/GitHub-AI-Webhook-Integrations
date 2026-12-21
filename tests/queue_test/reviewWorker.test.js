@@ -285,6 +285,34 @@ describe("reviewWorker", () => {
         );
     });
 
+    it("keeps findings open when a listed file has no reviewable patch", async () => {
+        const previousComment = [
+            "<!-- ai-code-review -->",
+            "<details>",
+            "<summary><strong>🔴 src/auth.js</strong> — HIGH (❌ Rejected)</summary>",
+            "**Suggestions:**",
+            " - 🚫 Blocking: Use bcrypt for password hashing",
+            "</details>",
+        ].join("\n");
+
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: previousComment, updated_at: "t1" });
+        mockGetPRFiles.mockResolvedValue([{ filename: "src/auth.js", additions: 1 }]);
+        mockFormatReviewsAsMarkdown.mockReturnValue("still open");
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockReviewCode).not.toHaveBeenCalled();
+        expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith([
+            expect.objectContaining({
+                filename: "src/auth.js",
+                isReReview: true,
+                stillOpenFindings: [
+                    expect.objectContaining({ text: "Use bcrypt for password hashing" }),
+                ],
+            }),
+        ], { headSha: "sha-current" });
+    });
+
     it("marks findings fixed when the file is no longer in the pull request", async () => {
         const previousComment = [
             "<!-- ai-code-review -->",

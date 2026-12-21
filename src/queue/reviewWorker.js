@@ -139,16 +139,6 @@ async function withPrReviewLock(owner, repo, prNumber, work) {
     }
 }
 
-function fileHasUsablePatch(file) {
-    return Boolean(file && typeof file.patch === "string" && file.patch.length > 0);
-}
-
-function findPrFile(files, filename) {
-    return files.find((file) => (
-        file && (file.filename === filename || file.previousFilename === filename)
-    )) || null;
-}
-
 async function processReview(job) {
     validateJobData(job && job.data);
     const { owner, repo, prNumber } = job.data;
@@ -235,15 +225,8 @@ async function processReview(job) {
             return;
         }
 
-        const currentFile = findPrFile(files, filename);
-        if (!currentPrFilenames.has(filename) || !fileHasUsablePatch(currentFile)) {
-            reviews.push(buildFixedReview(
-                filename,
-                findings,
-                currentFile
-                    ? "This file no longer has a reviewable patch."
-                    : "This file is no longer in the pull request.",
-            ));
+        if (!currentPrFilenames.has(filename)) {
+            reviews.push(buildFixedReview(filename, findings));
             return;
         }
 
