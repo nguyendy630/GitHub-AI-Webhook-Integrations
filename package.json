@@ -7,6 +7,11 @@
         "test": "jest",
         "lint": "eslint ."
     },
+    "jest": {
+        "setupFiles": [
+            "<rootDir>/tests/setupEnv.js"
+        ]
+    },
     "keywords": [],
     "author": "",
     "license": "ISC",

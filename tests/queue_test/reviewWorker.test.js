@@ -14,7 +14,7 @@ jest.mock("bullmq", () => ({
         return { on: jest.fn() };
     },
 }));
-jest.mock("../../src/queue/redisConnection", () => ({ connection: { host: "localhost", port: 6379 } }));
+jest.mock("../../src/config", () => ({ config: { redis: { host: "localhost", port: 6379 } } }));
 jest.mock("../../src/services/services", () => ({
     getPRFiles: mockGetPRFiles,
     getPullRequest: mockGetPullRequest,

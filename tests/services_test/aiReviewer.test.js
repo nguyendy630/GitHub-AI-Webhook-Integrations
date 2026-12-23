@@ -1,11 +1,8 @@
-const originalApiKey = process.env.OPENAI_API_KEY;
-process.env.OPENAI_API_KEY = "test-key";
+const mockConfig = { openaiApiKey: "test-key", reviewModel: "gpt-5.4-nano" };
+
+jest.mock("../../src/config", () => ({ config: mockConfig }));
 
 const AIReviewer = require("../../src/services/aiReviewer");
-
-afterAll(() => {
-    process.env.OPENAI_API_KEY = originalApiKey;
-});
 
 describe("AIReviewer.parseReview", () => {
     let reviewer;
@@ -111,11 +108,8 @@ describe("AIReviewer fallback", () => {
 });
 
 describe("AIReviewer model selection", () => {
-    const originalModel = process.env.REVIEW_MODEL;
-
     afterEach(() => {
-        if (originalModel === undefined) delete process.env.REVIEW_MODEL;
-        else process.env.REVIEW_MODEL = originalModel;
+        mockConfig.reviewModel = "gpt-5.4-nano";
     });
 
     async function modelSentFor(reviewer) {
@@ -128,13 +122,8 @@ describe("AIReviewer model selection", () => {
         return create.mock.calls[0][0].model;
     }
 
-    it("sends REVIEW_MODEL to responses.create when set", async () => {
-        process.env.REVIEW_MODEL = "custom-model";
+    it("sends the configured review model to responses.create", async () => {
+        mockConfig.reviewModel = "custom-model";
         expect(await modelSentFor(new AIReviewer())).toBe("custom-model");
-    });
-
-    it("uses the default model when REVIEW_MODEL is unset", async () => {
-        delete process.env.REVIEW_MODEL;
-        expect(await modelSentFor(new AIReviewer())).toBe("gpt-5.4-nano");
     });
 });

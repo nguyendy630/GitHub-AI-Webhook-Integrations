@@ -1,5 +1,5 @@
 const { Worker } = require("bullmq");
-const { connection } = require("./redisConnection");
+const { config } = require("../config");
 const logger = require("../utils/logger");
 
 const services = require("../services/services");
@@ -128,7 +128,7 @@ async function processReview(job) {
 }
 
 const worker = new Worker("pr-review", processReview, {
-    connection,
+    connection: config.redis,
     concurrency: 2,
     limiter: {
         max: 100,

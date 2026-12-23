@@ -1,14 +1,11 @@
 const logger = require("../utils/logger");
 const { OpenAI } = require("openai");
+const { config } = require("../config");
 
 class AIReviewer {
     constructor() {
-        if (!process.env.OPENAI_API_KEY) {
-            throw new Error("OPENAI_API_KEY is required.");
-        }
-        this.ai = new OpenAI();
-        this.apiKey = process.env.OPENAI_API_KEY;
-        this.model = process.env.REVIEW_MODEL || 'gpt-5.4-nano';
+        this.ai = new OpenAI({ apiKey: config.openaiApiKey });
+        this.model = config.reviewModel;
         logger.info("AIReviewer initialized.", { model: this.model });
     }
 

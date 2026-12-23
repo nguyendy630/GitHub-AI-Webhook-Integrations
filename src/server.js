@@ -1,4 +1,5 @@
 require("dotenv").config();
+const { config } = require("./config");
 const express = require("express");
 const { Webhooks } = require("@octokit/webhooks");
 const logger = require("./utils/logger");
@@ -6,11 +7,11 @@ const webhookHandler = require("./webhooks/handler");
 const worker = require("./queue/reviewWorker");
 
 const app = express();
-const port = process.env.PORT || 3000;
+const port = config.port;
 
 // Initialize GitHub Webhooks
 const webhooks = new Webhooks({
-    secret: process.env.GH_WEBHOOK,
+    secret: config.githubWebhookSecret,
 });
 
 // Middleware to parse JSON and capture raw body for signature verification.

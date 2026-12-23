@@ -1,4 +1,5 @@
 const logger = require("../utils/logger");
+const { config } = require("../config");
 
 const REVIEW_COMMENT_MARKER = "<!-- ai-code-review -->";
 const COMMENTS_PER_PAGE = 100;
@@ -10,10 +11,6 @@ const FILES_PER_PAGE = 100;
 class GithubService {
     // Initilaze Octokit with auth token.
     constructor() {
-        if (!process.env.GH_TOKEN) {
-            throw new Error("Github Token is required.");
-        }
-
         this.commentLocks = new Map();
         this.authenticatedLogin = null;
         this.authenticatedLoginSource = null;
@@ -26,7 +23,7 @@ class GithubService {
         if (!this.octokit) {
             const { Octokit } = await import("@octokit/rest");
             this.octokit = new Octokit({
-                auth: process.env.GH_TOKEN,
+                auth: config.githubToken,
             });
         }
         return this.octokit;
@@ -246,9 +243,7 @@ class GithubService {
             return this.authenticatedLogin;
         }
 
-        const configuredLogin = typeof process.env.GH_BOT_LOGIN === "string"
-            ? process.env.GH_BOT_LOGIN.trim()
-            : "";
+        const configuredLogin = config.githubBotLogin;
         if (configuredLogin) {
             this.authenticatedLogin = configuredLogin;
             this.authenticatedLoginSource = "config";

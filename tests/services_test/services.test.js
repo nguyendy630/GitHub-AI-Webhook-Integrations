@@ -1,5 +1,6 @@
-process.env.GH_TOKEN = process.env.GH_TOKEN || "test-token";
+const mockConfig = { githubToken: "test-token", githubBotLogin: null };
 
+jest.mock("../../src/config", () => ({ config: mockConfig }));
 jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
 const services = require("../../src/services/services");
@@ -40,6 +41,7 @@ describe("GithubService review comments", () => {
         octokit.issues.updateComment.mockResolvedValue({ data: { id: 22, body: "updated" } });
         octokit.issues.deleteComment.mockResolvedValue({});
         services.commentLocks = new Map();
+        mockConfig.githubBotLogin = null;
     });
 
     it("creates a marked comment when the PR has no existing AI review", async () => {
@@ -213,8 +215,7 @@ describe("GithubService review comments", () => {
     });
 
     it("uses GH_BOT_LOGIN when GitHub identity lookup fails", async () => {
-        const originalLogin = process.env.GH_BOT_LOGIN;
-        process.env.GH_BOT_LOGIN = "review-bot[bot]";
+        mockConfig.githubBotLogin = "review-bot[bot]";
         octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
         octokit.issues.listComments.mockResolvedValue({
             data: [
@@ -225,15 +226,7 @@ describe("GithubService review comments", () => {
             data: { id: 44, body: `${MARKER}\nNo issues`, user: { login: "review-bot[bot]", type: "Bot" } },
         });
 
-        try {
-            await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
-        } finally {
-            if (originalLogin === undefined) {
-                delete process.env.GH_BOT_LOGIN;
-            } else {
-                process.env.GH_BOT_LOGIN = originalLogin;
-            }
-        }
+        await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
 
         expect(octokit.issues.updateComment).toHaveBeenCalledWith({
             owner: "me",
@@ -245,8 +238,7 @@ describe("GithubService review comments", () => {
     });
 
     it("matches GH_BOT_LOGIN case-insensitively and accepts a bare app slug", async () => {
-        const originalLogin = process.env.GH_BOT_LOGIN;
-        process.env.GH_BOT_LOGIN = "Review-Bot";
+        mockConfig.githubBotLogin = "Review-Bot";
         octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
         octokit.issues.listComments.mockResolvedValue({
             data: [
@@ -257,23 +249,14 @@ describe("GithubService review comments", () => {
             data: { id: 44, body: `${MARKER}\nNo issues`, user: { login: "review-bot[bot]", type: "Bot" } },
         });
 
-        try {
-            await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
-        } finally {
-            if (originalLogin === undefined) {
-                delete process.env.GH_BOT_LOGIN;
-            } else {
-                process.env.GH_BOT_LOGIN = originalLogin;
-            }
-        }
+        await services.postPRComment("me", "project", 2, "No issues found in the latest review.");
 
         expect(octokit.issues.updateComment).toHaveBeenCalled();
         expect(octokit.issues.createComment).not.toHaveBeenCalled();
     });
 
     it("does not match a human account when GH_BOT_LOGIN is a bare app slug", async () => {
-        const originalLogin = process.env.GH_BOT_LOGIN;
-        process.env.GH_BOT_LOGIN = "review-bot";
+        mockConfig.githubBotLogin = "review-bot";
         octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
         octokit.issues.listComments.mockResolvedValue({
             data: [
@@ -281,15 +264,7 @@ describe("GithubService review comments", () => {
             ],
         });
 
-        try {
-            await services.postPRComment("me", "project", 2, "fresh review");
-        } finally {
-            if (originalLogin === undefined) {
-                delete process.env.GH_BOT_LOGIN;
-            } else {
-                process.env.GH_BOT_LOGIN = originalLogin;
-            }
-        }
+        await services.postPRComment("me", "project", 2, "fresh review");
 
         expect(octokit.issues.createComment).toHaveBeenCalled();
         expect(octokit.issues.updateComment).not.toHaveBeenCalled();
