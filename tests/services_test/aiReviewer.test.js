@@ -1,16 +1,13 @@
 const mockConfig = { openaiApiKey: "test-key", reviewModel: "gpt-5.4-nano" };
 
-jest.mock("../../src/config", () => ({ config: mockConfig }));
+const mockCreate = jest.fn();
 
-const AIReviewer = require("../../src/services/aiReviewer");
+jest.mock("../../src/config", () => ({ config: mockConfig }));
+jest.mock("openai", () => ({ OpenAI: jest.fn(() => ({ responses: { create: mockCreate } })) }));
+
+const reviewer = require("../../src/services/aiReviewer");
 
 describe("AIReviewer.parseReview", () => {
-    let reviewer;
-
-    beforeEach(() => {
-        reviewer = new AIReviewer();
-    });
-
     it("marks a high severity review as not approved even with no suggestions", () => {
         const raw = JSON.stringify({
             severity: "high",
@@ -96,8 +93,9 @@ describe("AIReviewer.parseReview", () => {
 });
 
 describe("AIReviewer fallback", () => {
-    it("marks reviews that could not be generated as failed", () => {
-        const review = AIReviewer.prototype._fallbackReview("src/app.js");
+    it("marks reviews that could not be generated as failed", async () => {
+        mockCreate.mockRejectedValueOnce(new Error("OpenAI unavailable"));
+        const review = await reviewer.reviewCode({ filename: "src/app.js", patch: "+x" }, {});
 
         expect(review).toMatchObject({
             filename: "src/app.js",
@@ -112,18 +110,18 @@ describe("AIReviewer model selection", () => {
         mockConfig.reviewModel = "gpt-5.4-nano";
     });
 
-    async function modelSentFor(reviewer) {
-        const create = jest.fn().mockResolvedValue({ output_text: "{}" });
-        reviewer.ai = { responses: { create } };
+    async function modelSent() {
+        mockCreate.mockClear();
+        mockCreate.mockResolvedValue({ output_text: "{}" });
         await reviewer.reviewCode(
             { filename: "a.js", patch: "+x" },
             { addedLines: [], deletedLines: [], language: "javascript" }
         );
-        return create.mock.calls[0][0].model;
+        return mockCreate.mock.calls[0][0].model;
     }
 
     it("sends the configured review model to responses.create", async () => {
         mockConfig.reviewModel = "custom-model";
-        expect(await modelSentFor(new AIReviewer())).toBe("custom-model");
+        expect(await modelSent()).toBe("custom-model");
     });
 });

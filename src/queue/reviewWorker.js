@@ -4,9 +4,7 @@ const logger = require("../utils/logger");
 
 const services = require("../services/services");
 const diffParser = require("../services/diffParser");
-const AIReviewer = require("../services/aiReviewer");
-
-const aiReviewer = new AIReviewer();
+const aiReviewer = require("../services/aiReviewer");
 const { formatReviewsAsMarkdown } = require("../utils/commentFormatter");
 const MAX_COMMENT_LENGTH = 60000;
 const NO_ISSUES_COMMENT = "## 🤖 AI Code Review\n\nNo issues found in the latest review.";

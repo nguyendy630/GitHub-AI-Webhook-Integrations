@@ -1,9 +1,10 @@
 const mockConfig = { githubToken: "test-token", githubBotLogin: null };
 
-jest.mock("../../src/config", () => ({ config: mockConfig }));
-jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
+let mockOctokit;
 
-const services = require("../../src/services/services");
+jest.mock("../../src/config", () => ({ config: mockConfig }));
+jest.mock("../../src/services/octokitClient", () => ({ getOctokit: async () => mockOctokit }));
+jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
 const MARKER = "<!-- ai-code-review -->";
 
@@ -28,19 +29,19 @@ function createOctokitMock() {
 
 describe("GithubService review comments", () => {
     let octokit;
+    let services;
 
     beforeEach(() => {
+        // Fresh module state: the cached bot login and comment locks live in the module.
+        jest.resetModules();
+        services = require("../../src/services/services");
         octokit = createOctokitMock();
-        services.octokit = octokit;
-        services.authenticatedLogin = null;
-        services.authenticatedLoginSource = null;
-        services.authenticatedLoginPromise = null;
+        mockOctokit = octokit;
         octokit.users.getAuthenticated.mockResolvedValue({ data: { login: "review-bot" } });
         octokit.issues.listComments.mockResolvedValue({ data: [] });
         octokit.issues.createComment.mockResolvedValue({ data: { id: 11, body: "created" } });
         octokit.issues.updateComment.mockResolvedValue({ data: { id: 22, body: "updated" } });
         octokit.issues.deleteComment.mockResolvedValue({});
-        services.commentLocks = new Map();
         mockConfig.githubBotLogin = null;
     });
 
@@ -271,18 +272,25 @@ describe("GithubService review comments", () => {
     });
 
     it("replaces a fallback login after GitHub identity lookup succeeds", async () => {
-        services.authenticatedLogin = "Review-Bot";
-        services.authenticatedLoginSource = "config";
-        octokit.users.getAuthenticated.mockResolvedValue({ data: { login: "review-bot[bot]" } });
+        mockConfig.githubBotLogin = "Review-Bot";
+        octokit.users.getAuthenticated.mockRejectedValue(new Error("temporary GitHub error"));
+        await expect(services.getAuthenticatedLogin()).resolves.toBe("Review-Bot");
 
+        octokit.users.getAuthenticated.mockReset();
+        octokit.users.getAuthenticated.mockResolvedValue({ data: { login: "review-bot[bot]" } });
         await expect(services.getAuthenticatedLogin()).resolves.toBe("review-bot[bot]");
-        expect(services.authenticatedLoginSource).toBe("github");
+        await expect(services.getAuthenticatedLogin()).resolves.toBe("review-bot[bot]");
+        expect(octokit.users.getAuthenticated).toHaveBeenCalledTimes(1);
     });
 
     it("keeps a login learned from this bot's comment when identity lookup fails", async () => {
-        services.authenticatedLogin = "review-bot[bot]";
-        services.authenticatedLoginSource = "comment";
         octokit.users.getAuthenticated.mockRejectedValue(new Error("Resource not accessible by integration"));
+        octokit.issues.createComment.mockResolvedValue({
+            data: { id: 44, body: `${MARKER}\nold findings`, user: { login: "review-bot[bot]", type: "Bot" } },
+        });
+        await services.postPRComment("me", "project", 2, "old findings");
+        octokit.issues.createComment.mockClear();
+
         octokit.issues.listComments.mockResolvedValue({
             data: [
                 { id: 44, body: `${MARKER}\nold findings`, user: { login: "review-bot[bot]", type: "Bot" } },
@@ -301,7 +309,7 @@ describe("GithubService review comments", () => {
             body: `${MARKER}\nNo issues found in the latest review.`,
         });
         expect(octokit.issues.createComment).not.toHaveBeenCalled();
-        expect(services.authenticatedLogin).toBe("review-bot[bot]");
+        await expect(services.getAuthenticatedLogin()).resolves.toBe("review-bot[bot]");
     });
 
     it("paginates pull request files beyond the first page", async () => {

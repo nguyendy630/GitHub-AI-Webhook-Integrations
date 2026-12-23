@@ -22,10 +22,10 @@ jest.mock("../../src/services/services", () => ({
     findExistingReviewComment: mockFindExistingReviewComment,
 }));
 jest.mock("../../src/services/diffParser", () => ({ analyzeDiff: mockAnalyzeDiff }));
-jest.mock("../../src/services/aiReviewer", () => jest.fn().mockImplementation(() => ({
+jest.mock("../../src/services/aiReviewer", () => ({
     shouldReviewFile: mockShouldReviewFile,
     reviewCode: mockReviewCode,
-})));
+}));
 jest.mock("../../src/utils/commentFormatter", () => ({ formatReviewsAsMarkdown: mockFormatReviewsAsMarkdown }));
 jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 

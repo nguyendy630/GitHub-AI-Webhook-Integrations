@@ -64,13 +64,8 @@ app.post("/api/webhooks", async (req, res) => {
         res.status(200).json({ message: "Webhook received", received: true });
         logger.info("Webhook verified", { event, id });
 
-        // Enqueue review job — worker processes it asynchronously.
-        webhookHandler.handleEvent(event, req.body)
-            .then(() => logger.info("Webhook event handled", { event, id }))
-            .catch((error) => {
-                // Response already sent to GitHub above; only log the async failure.
-                logger.error("Error processing review job", { event, id, error: error.message });
-            });
+        // Not awaited: handleEvent never rejects and logs its own failures.
+        webhookHandler.handleEvent(event, req.body, id);
 
     } catch (error) {
         logger.error("Error handling webhook", { error: error.message });
