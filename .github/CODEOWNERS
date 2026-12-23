@@ -1,17 +1,14 @@
 # Human review is reserved for these paths. Anything not listed merges on green checks.
 # Keep this list in sync with the `high-risk` rule in .github/labeler.yml.
-# server.js and aiReviewer.js are listed whole only because signature verification
-# and the review prompt live inside them. Once each moves to its own file, list that
-# file here instead and drop the parent.
 
-# Webhook signature verification and server entry
-/src/server.js                  @nguyendy630
+# Webhook signature verification: the only gate between the internet and a paid review
+/src/webhooks/verifySignature.js  @nguyendy630
 
 # Retry policy: each retry re-spends OpenAI tokens and can double-post comments
 /src/queue/reviewQueue.js       @nguyendy630
 
-# AI prompt and model selection
-/src/services/aiReviewer.js     @nguyendy630
+# AI prompt: changes every review's verdict and cost
+/src/services/reviewPrompt.js   @nguyendy630
 
 # Supply chain
 /package.json                   @nguyendy630

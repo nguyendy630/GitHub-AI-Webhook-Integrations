@@ -85,10 +85,10 @@ function parseConfig(env) {
     return Object.freeze({
         port: Number(optional(env, "PORT") || 3000),
         logLevel: optional(env, "LOG_LEVEL") || "info",
-        githubWebhookSecret: optional(env, REQUIRED.githubWebhookSecret),
-        githubToken: optional(env, REQUIRED.githubToken),
+        githubWebhookSecret: /** @type {string} */ (optional(env, REQUIRED.githubWebhookSecret)),
+        githubToken: /** @type {string} */ (optional(env, REQUIRED.githubToken)),
         githubBotLogin: optional(env, "GH_BOT_LOGIN"),
-        openaiApiKey: optional(env, REQUIRED.openaiApiKey),
+        openaiApiKey: /** @type {string} */ (optional(env, REQUIRED.openaiApiKey)),
         reviewModel: optional(env, "REVIEW_MODEL") || DEFAULT_REVIEW_MODEL,
         redis: Object.freeze(parseRedisUrl(optional(env, "REDIS_URL") || DEFAULT_REDIS_URL)),
     });

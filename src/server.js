@@ -1,25 +1,13 @@
 require("dotenv").config();
 const { config } = require("./config");
 const express = require("express");
-const { Webhooks } = require("@octokit/webhooks");
 const logger = require("./utils/logger");
 const webhookHandler = require("./webhooks/handler");
-const worker = require("./queue/reviewWorker");
+const { captureRawBody, verifySignature } = require("./webhooks/verifySignature");
 
 const app = express();
-const port = config.port;
 
-// Initialize GitHub Webhooks
-const webhooks = new Webhooks({
-    secret: config.githubWebhookSecret,
-});
-
-// Middleware to parse JSON and capture raw body for signature verification.
-app.use(express.json({
-    verify: (req, res, buf) => {
-        req.rawBody = buf.toString();
-    }
-}));
+app.use(express.json({ verify: captureRawBody }));
 
 // Health Check Endpoint.
 app.get("/health", (req, res) => {
@@ -35,45 +23,17 @@ app.get("/stats", (req, res) => {
     res.json({ message: "Stats Endpoint not implemented yet!" });
 });
 
-// Github Webhook Endpoint.
-app.post("/api/webhooks", async (req, res) => {
-    try {
-        const signature = req.headers["x-hub-signature-256"];
-        const event = req.headers["x-github-event"];
-        const id = req.headers["x-github-delivery"];
+// Github Webhook Endpoint. Only signed requests get past verifySignature.
+app.post("/api/webhooks", verifySignature, (req, res) => {
+    const event = /** @type {string} */ (req.headers["x-github-event"]);
+    const id = /** @type {string | undefined} */ (req.headers["x-github-delivery"]);
 
-        // Headers verification.
-        if (!signature) {
-            logger.warn("Missing signature header", { event, id });
-            return res.status(400).json({ message: "Missing signature header" });
+    // Respond immediately so GitHub does not time out.
+    res.status(200).json({ message: "Webhook received", received: true });
+    logger.info("Webhook verified", { event, id });
 
-        } else if (!event) {
-            logger.warn("Missing event headeer", { id });
-            return res.status(400).json({ message: "Missing event header" });
-        }
-
-        // Webhooks verification.
-        const isValid = await webhooks.verify(req.rawBody, signature);
-
-        if (!isValid) {
-            logger.warn("Invalid webhook signature", { event, id });
-            return res.status(401).json({ message: "Invalid signature, not processing" });
-        }
-
-        // Respond Immediately to GitHub (to avoid timeouts).
-        res.status(200).json({ message: "Webhook received", received: true });
-        logger.info("Webhook verified", { event, id });
-
-        // Not awaited: handleEvent never rejects and logs its own failures.
-        webhookHandler.handleEvent(event, req.body, id);
-
-    } catch (error) {
-        logger.error("Error handling webhook", { error: error.message });
-        if (!res.headersSent) {
-            res.status(500).json({ message: "Internal Server Error" });
-        }
-
-    }
+    // Not awaited: handleEvent never rejects and logs its own failures.
+    webhookHandler.handleEvent(event, req.body, id);
 });
 
 // Error Handling middleware.
@@ -82,17 +42,23 @@ app.use((err, req, res, _next) => {
     res.status(500).json({ message: "Someting Went Wrong!" });
 });
 
-// Graceful shutdown — close the BullMQ worker so in-flight jobs finish.
-process.on("SIGINT", async () => {
-    logger.info("Shutting down server");
-    await worker.close();
-    process.exit(0);
-});
+function start() {
+    const worker = require("./queue/reviewWorker");
 
-process.on("SIGTERM", async () => {
-    logger.info("Shutting down server (SIGTERM)");
-    await worker.close();
-    process.exit(0);
-});
+    // Graceful shutdown: close the BullMQ worker so in-flight jobs finish.
+    const shutdown = (signal) => async () => {
+        logger.info("Shutting down server", { signal });
+        await worker.close();
+        process.exit(0);
+    };
+    process.on("SIGINT", shutdown("SIGINT"));
+    process.on("SIGTERM", shutdown("SIGTERM"));
 
-app.listen(port, () => { logger.info(`Server is running on port ${port}`) })
+    app.listen(config.port, () => { logger.info(`Server is running on port ${config.port}`) });
+}
+
+if (require.main === module) {
+    start();
+}
+
+module.exports = { app };
