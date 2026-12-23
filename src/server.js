@@ -7,6 +7,7 @@ const worker = require("./queue/reviewWorker");
 
 const app = express();
 const port = process.env.PORT || 3000;
+const host = process.env.HOST;
 
 // Initialize GitHub Webhooks
 const webhooks = new Webhooks({
@@ -99,4 +100,12 @@ process.on("SIGTERM", async () => {
     process.exit(0);
 });
 
-app.listen(port, () => { logger.info(`Server is running on port ${port}`) })
+const onListen = () => {
+    logger.info(`Server is running on port ${port}`, host ? { host } : undefined);
+};
+
+if (host) {
+    app.listen(port, host, onListen);
+} else {
+    app.listen(port, onListen);
+}
