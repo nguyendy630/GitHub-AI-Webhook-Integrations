@@ -42,11 +42,12 @@ Move that commit forward only after you confirm this model still describes `proc
 - `postPRComment` is one step. The in-process comment lock in `src/services/services.js` is not modeled.
 - After the head recheck, `processReview` may call `findExistingReviewComment` and, if that comment changed, `getPullRequest` again before posting. Those calls are not separate model steps. When the existing comment is unchanged, a push after the recheck can still be posted. The replay uses that case.
 - Jobs always have valid `owner`, `repo`, and `prNumber`.
+- `withPrReviewLock` stores locks in a process-local `Map`. Two worker processes, or two serverless instances, are not serialized. `NoOlderOverwrite` holds only inside one process.
 - A pass covers this model and these bounds, not the whole webhook server.
 
 ## Current findings
 
-The current code **fails** `PostOnlyCurrentHead`. `NoOlderOverwrite` holds because `withPrReviewLock` keeps a second job for the same PR from starting until the first job finishes. Do not weaken the invariants to make them pass. Do not change product code unless asked.
+The current code **fails** `PostOnlyCurrentHead`. Inside one process, `NoOlderOverwrite` holds because `withPrReviewLock` keeps a second job for the same PR from starting until the first job finishes. That lock is an in-memory `Map`, so two worker processes or serverless instances are not covered. Do not weaken the invariants to make them pass. Do not change product code unless asked.
 
 **PostOnlyCurrentHead.** Shortest path:
 
@@ -58,7 +59,7 @@ The current code **fails** `PostOnlyCurrentHead`. `NoOlderOverwrite` holds becau
 
 The recheck and the post are separate steps. A push between them is invisible to `processReview`.
 
-**NoOlderOverwrite.** The lock makes the older overlapping path impossible: Worker 2 cannot fetch until Worker 1 posts or skips. Replay should print `REPLAY_SERIALIZED`.
+**NoOlderOverwrite.** Inside one process, the lock makes the older overlapping path impossible: Worker 2 cannot fetch until Worker 1 posts or skips. Replay should print `REPLAY_SERIALIZED`. A second process can still run the same PR at the same time.
 
 Replay both paths on the real `processReview` with:
 
@@ -86,7 +87,7 @@ These findings were confirmed at the sync commit above. Unit test `does not over
 5. If `/statechart` cannot find TLC, install a Java 11+ runtime and set `TLA2TOOLS` to a `tla2tools.jar` (this repo last ran TLC 2.19 / TLA+ tools v1.7.4). Then rerun `/statechart`.
 6. Replay any counterexample with `replay-stale-post.js`.
 
-Expected current result: `/statechart` reports `PostOnlyCurrentHead` broken, with the path above. `NoOlderOverwrite`, `TypeOK`, `SkipWhenHeadMoved`, `CheckedOnlyWhenHeadMatched`, and `NoDeadlock` hold. On `StaleReviewBroken.tla`, `CheckedOnlyWhenHeadMatched` also breaks, because a moved head can still reach `checked`.
+Expected current result: `/statechart` reports `PostOnlyCurrentHead` broken, with the path above. `NoOlderOverwrite`, `TypeOK`, `SkipWhenHeadMoved`, `CheckedOnlyWhenHeadMatched`, and `NoDeadlock` hold for the one-process model. On `StaleReviewBroken.tla`, `CheckedOnlyWhenHeadMatched` also breaks, because a moved head can still reach `checked`.
 
 ## When the code changes
 
