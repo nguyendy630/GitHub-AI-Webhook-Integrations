@@ -216,6 +216,25 @@ describe("review pipeline (webhook -> queue -> worker -> GitHub)", () => {
         expect(comments[0].body).not.toContain("SQL injection");
     });
 
+    it("a new push re-checks the previous findings and shows which were fixed", async () => {
+        aiReplies({ severity: "medium", summary: "Off-by-one risk", suggestions: [{ text: "Start at 0", blocking: true }] });
+        await runJob((await deliver("pull_request", pullRequestEvent("opened")))[0]);
+
+        github.state.headSha = "sha-2";
+        aiReplies({ severity: "none", summary: "Loop fixed", previousFindings: [{ id: 1, status: "fixed" }] });
+        await runJob((await deliver("pull_request", pullRequestEvent("synchronize", "sha-2")))[0]);
+
+        const secondPrompt = mockCreateResponse.mock.calls[1][0].input;
+        expect(secondPrompt).toContain("## Previous findings:");
+        expect(secondPrompt).toContain("1. [suggestion, blocking] Start at 0");
+
+        const comments = botReviewComments(github.state);
+        expect(comments).toHaveLength(1);
+        expect(comments[0].body).toContain("**Fixed since last review:**");
+        expect(comments[0].body).toContain("Start at 0");
+        expect(comments[0].body).not.toContain("**Still open:**");
+    });
+
     it("posts nothing on a clean PR that has no prior review", async () => {
         aiReplies({ severity: "none", summary: "Clean" });
 

@@ -6,6 +6,38 @@ jest.mock("../../src/config", () => ({ config: mockConfig }));
 jest.mock("openai", () => ({ OpenAI: jest.fn(() => ({ responses: { create: mockCreate } })) }));
 
 const reviewer = require("../../src/services/aiReviewer");
+const { buildReviewPrompt } = require("../../src/services/reviewPrompt");
+
+describe("buildReviewPrompt", () => {
+    const file = { filename: "src/auth.js", patch: "+hashPassword()" };
+    const analysis = { addedLines: ["hashPassword()"], deletedLines: [], language: "javascript" };
+
+    it("omits previous findings on a first review prompt", () => {
+        const prompt = buildReviewPrompt(file, analysis);
+
+        expect(prompt).toContain("## File:");
+        expect(prompt).toContain("src/auth.js");
+        expect(prompt).toContain("## Output Format (IMPORTANT):");
+        expect(prompt).not.toContain("## Previous findings:");
+        expect(prompt).not.toContain("still_present");
+        expect(prompt).toContain('"suggestions":');
+        expect(prompt).not.toContain('"previousFindings":');
+    });
+
+    it("includes previous findings and re-review instructions when they exist", () => {
+        const prompt = buildReviewPrompt(file, analysis, [
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
+            { text: "Hardcoded credentials", kind: "security", blocking: false },
+        ]);
+
+        expect(prompt).toContain("## Previous findings:");
+        expect(prompt).toContain("1. [suggestion, blocking] Use bcrypt for password hashing");
+        expect(prompt).toContain("2. [security, nit] Hardcoded credentials");
+        expect(prompt).toContain('Mark every previous finding as "fixed" or "still_present".');
+        expect(prompt).toContain('"previousFindings":');
+        expect(prompt).toContain('"status": "fixed" | "still_present"');
+    });
+});
 
 describe("AIReviewer.parseReview", () => {
     it("marks a high severity review as not approved even with no suggestions", () => {
@@ -90,6 +122,88 @@ describe("AIReviewer.parseReview", () => {
         expect(result.severity).toBe("none");
         expect(result.approved).toBe(false);
     });
+
+    it("does not attach re-review fields when previous findings are absent", () => {
+        const raw = JSON.stringify({
+            severity: "low",
+            summary: "Minor style nit",
+            suggestions: [{ text: "Use const instead of let", blocking: false }],
+        });
+
+        const result = reviewer.parseReview(raw, "src/utils.js");
+
+        expect(result.isReReview).toBeUndefined();
+        expect(result.fixedFindings).toBeUndefined();
+        expect(result.stillOpenFindings).toBeUndefined();
+    });
+
+    it("splits previous findings into fixed and still-open results", () => {
+        const previousFindings = [
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
+            { text: "Add input validation", kind: "suggestion", blocking: false },
+        ];
+        const raw = JSON.stringify({
+            severity: "medium",
+            summary: "One issue remains",
+            suggestions: [{ text: "Extract the helper", blocking: false }],
+            securityFlags: [],
+            previousFindings: [
+                { id: 1, status: "fixed" },
+                { id: 2, status: "still_present" },
+            ],
+        });
+
+        const result = reviewer.parseReview(raw, "src/auth.js", previousFindings);
+
+        expect(result.isReReview).toBe(true);
+        expect(result.fixedFindings).toEqual([
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true, status: "fixed" },
+        ]);
+        expect(result.stillOpenFindings).toEqual([
+            { text: "Add input validation", kind: "suggestion", blocking: false, status: "still_present" },
+        ]);
+        expect(result.suggestions).toEqual([{ text: "Extract the helper", blocking: false }]);
+        expect(result.approved).toBe(true);
+    });
+
+    it("keeps unmentioned previous findings open and unapproved when they were blocking", () => {
+        const previousFindings = [
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
+        ];
+        const raw = JSON.stringify({
+            severity: "low",
+            summary: "Looks better",
+            suggestions: [],
+            previousFindings: [],
+        });
+
+        const result = reviewer.parseReview(raw, "src/auth.js", previousFindings);
+
+        expect(result.stillOpenFindings).toEqual([
+            { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true, status: "still_present" },
+        ]);
+        expect(result.approved).toBe(false);
+    });
+
+    it("does not reject a re-review solely because a previous security flag is still open", () => {
+        const previousFindings = [
+            { text: "Hardcoded credentials", kind: "security", blocking: false },
+        ];
+        const raw = JSON.stringify({
+            severity: "low",
+            summary: "Security flag remains",
+            suggestions: [],
+            securityFlags: [],
+            previousFindings: [{ id: 1, status: "still_present" }],
+        });
+
+        const result = reviewer.parseReview(raw, "src/auth.js", previousFindings);
+
+        expect(result.stillOpenFindings).toEqual([
+            { text: "Hardcoded credentials", kind: "security", blocking: false, status: "still_present" },
+        ]);
+        expect(result.approved).toBe(true);
+    });
 });
 
 describe("AIReviewer fallback", () => {
@@ -102,6 +216,43 @@ describe("AIReviewer fallback", () => {
             severity: "none",
             reviewFailed: true,
         });
+    });
+});
+
+describe("AIReviewer re-review fallback", () => {
+    it("keeps every previous finding open when the re-review fails", async () => {
+        mockCreate.mockResolvedValueOnce({ output_text: "" });
+        const previousFindings = [{ text: "Use bcrypt", kind: "suggestion", blocking: true }];
+
+        const review = await reviewer.reviewCode({ filename: "src/auth.js", patch: "+x" }, {}, previousFindings);
+
+        expect(review).toMatchObject({
+            reviewFailed: true,
+            approved: false,
+            isReReview: true,
+            fixedFindings: [],
+            stillOpenFindings: [{ text: "Use bcrypt", kind: "suggestion", blocking: true, status: "still_present" }],
+        });
+    });
+
+    it("drops new findings that restate a previous one", () => {
+        const previousFindings = [
+            { text: "Use  bcrypt", kind: "suggestion", blocking: false },
+            { text: "Token in log", kind: "security", blocking: false },
+        ];
+        const raw = JSON.stringify({
+            severity: "low",
+            summary: "Same issues",
+            suggestions: [{ text: "use bcrypt", blocking: false }, { text: "New one", blocking: false }],
+            securityFlags: ["token in LOG", "", 7, "New flag"],
+            previousFindings: [{ id: 1, status: "bogus" }, null, { id: "2", status: "fixed" }],
+        });
+
+        const result = reviewer.parseReview(raw, "src/auth.js", previousFindings);
+
+        expect(result.suggestions).toEqual([{ text: "New one", blocking: false }]);
+        expect(result.securityFlags).toEqual(["New flag"]);
+        expect(result.stillOpenFindings).toHaveLength(2);
     });
 });
 

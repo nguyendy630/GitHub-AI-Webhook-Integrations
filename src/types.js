@@ -28,6 +28,24 @@
  * @property {string[]} securityFlags
  * @property {boolean} approved
  * @property {true} [reviewFailed] Set only on the fallback result when the model call or parse failed.
+ * @property {true} [isReReview] Set when the file had findings from the previous review.
+ * @property {ResolvedFinding[]} [fixedFindings] Previous findings the model marked fixed. Set with isReReview.
+ * @property {ResolvedFinding[]} [stillOpenFindings] Previous findings still present. Set with isReReview.
+ */
+
+/**
+ * A finding from the previous review comment, as parsePreviousFindings() returns it.
+ * Security flags never block approval, so a security finding is never blocking.
+ * @typedef {{text: string, kind: "suggestion", blocking: boolean} | {text: string, kind: "security", blocking: false}} PreviousFinding
+ */
+
+/** @typedef {"fixed" | "still_present"} FindingStatus */
+
+/** @typedef {PreviousFinding & {status: FindingStatus}} ResolvedFinding */
+
+/**
+ * Previous findings keyed by the filename they were reported on.
+ * @typedef {Record<string, PreviousFinding[]>} PreviousFindingsByFile
  */
 
 /**
@@ -68,6 +86,7 @@
  * @typedef {object} GitHubComment
  * @property {number} id
  * @property {string} [body]
+ * @property {string} [updated_at]
  * @property {{login?: string, type?: string} | null} [user]
  */
 

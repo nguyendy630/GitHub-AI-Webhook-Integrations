@@ -7,6 +7,9 @@ const { buildReviewPrompt } = require("./reviewPrompt");
 /** @typedef {import("../types").ReviewSeverity} ReviewSeverity */
 /** @typedef {import("../types").ReviewSuggestion} ReviewSuggestion */
 /** @typedef {import("../types").PRFile} PRFile */
+/** @typedef {import("../types").PreviousFinding} PreviousFinding */
+/** @typedef {import("../types").ResolvedFinding} ResolvedFinding */
+/** @typedef {import("../types").FindingStatus} FindingStatus */
 
 /** @type {readonly string[]} */
 const SEVERITIES = ["none", "low", "medium", "high"];
@@ -19,18 +22,28 @@ function isSeverity(value) {
     return SEVERITIES.includes(value);
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is FindingStatus}
+ */
+function isFindingStatus(value) {
+    return value === "fixed" || value === "still_present";
+}
+
 const client = new OpenAI({ apiKey: config.openaiApiKey });
 logger.info("AIReviewer initialized.", { model: config.reviewModel });
 
 /**
- * Reviews a file using OpenAI.
+ * Reviews a file using OpenAI. Passing the file's previous findings asks the
+ * model to mark each one fixed or still present.
  * @param {PRFile} file
  * @param {object} analysis
+ * @param {PreviousFinding[]} [previousFindings]
  * @returns {Promise<AIReviewResult>}
  */
-async function reviewCode(file, analysis) {
+async function reviewCode(file, analysis, previousFindings = []) {
     try {
-        const prompt = buildReviewPrompt(file, analysis);
+        const prompt = buildReviewPrompt(file, analysis, previousFindings);
 
         const response = await client.responses.create({
             model: config.reviewModel,
@@ -39,24 +52,27 @@ async function reviewCode(file, analysis) {
 
         if (!response.output_text) {
             logger.warn("Empty response from OpenAI", { filename: file.filename });
-            return fallbackReview(file.filename);
+            return fallbackReview(file.filename, previousFindings);
         }
 
-        return parseReview(response.output_text, file.filename);
+        return parseReview(response.output_text, file.filename, previousFindings);
 
     } catch (error) {
         logger.error("Error during AI review", { error: error });
-        return fallbackReview(file.filename);
+        return fallbackReview(file.filename, previousFindings);
     }
 }
 
 /**
  * Safe fallback review object when OpenAI fails or returns empty.
+ * Previous findings stay open, since nothing showed they were fixed.
  * @param {string} filename
+ * @param {PreviousFinding[]} [previousFindings]
  * @returns {AIReviewResult}
  */
-function fallbackReview(filename) {
-    return {
+function fallbackReview(filename, previousFindings = []) {
+    /** @type {AIReviewResult} */
+    const fallback = {
         filename,
         severity: "none",
         summary: "Review could not be generated for this file.",
@@ -64,7 +80,15 @@ function fallbackReview(filename) {
         securityFlags: [],
         approved: false,
         reviewFailed: true,
+    };
+
+    if (previousFindings.length > 0) {
+        fallback.isReReview = true;
+        fallback.fixedFindings = [];
+        fallback.stillOpenFindings = previousFindings.map((finding) => ({ ...finding, status: "still_present" }));
     }
+
+    return fallback;
 }
 
 /**
@@ -87,12 +111,47 @@ function normalizeSuggestions(suggestions, filename) {
 }
 
 /**
+ * Normalizes finding text so trivial rewording does not duplicate a still-open item.
+ * @param {string} text
+ * @returns {string}
+ */
+function normalizeFindingText(text) {
+    return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/**
+ * Marks each previous finding with the status the model gave its 1-based id.
+ * Unmentioned findings stay open so a partial model response cannot hide them.
+ * @param {unknown} modelResults
+ * @param {PreviousFinding[]} previousFindings
+ * @returns {ResolvedFinding[]}
+ */
+function resolvePreviousFindings(modelResults, previousFindings) {
+    /** @type {Map<number, FindingStatus>} */
+    const statusById = new Map();
+
+    if (Array.isArray(modelResults)) {
+        modelResults.forEach((item) => {
+            if (item && typeof item === "object" && Number.isInteger(item.id) && isFindingStatus(item.status)) {
+                statusById.set(item.id, item.status);
+            }
+        });
+    }
+
+    return previousFindings.map((finding, index) => ({
+        ...finding,
+        status: statusById.get(index + 1) || "still_present",
+    }));
+}
+
+/**
  * Parses the AI review response into a structured format.
  * @param {string} reviewText
  * @param {string} filename
+ * @param {PreviousFinding[]} [previousFindings]
  * @returns {AIReviewResult}
  */
-function parseReview(reviewText, filename) {
+function parseReview(reviewText, filename, previousFindings = []) {
     try {
         // Removing markdown fencing if it is present.
         const parsed = JSON.parse(reviewText.replace(/```json|```/g, "").trim());
@@ -103,28 +162,47 @@ function parseReview(reviewText, filename) {
 
         if (!isSeverity(severity) || !summary) {
             logger.warn("Invalid reviewText format from OpenAI", { filename, reviewText });
-            return fallbackReview(filename);
+            return fallbackReview(filename, previousFindings);
         }
 
-        const suggestions = normalizeSuggestions(review.suggestions, filename);
+        // A re-review reports only new issues; drop any that restate a previous finding.
+        const previousTexts = new Set(previousFindings.map((finding) => normalizeFindingText(finding.text)));
+        const isNew = (/** @type {string} */ text) => !previousTexts.has(normalizeFindingText(text));
+
+        const suggestions = normalizeSuggestions(review.suggestions, filename).filter((s) => isNew(s.text));
+        const securityFlags = Array.isArray(review.securityFlags)
+            ? review.securityFlags.filter((flag) => typeof flag === "string" && flag.trim() && isNew(flag))
+            : [];
         const hasBlockingSuggestion = suggestions.some(s => s.blocking === true);
 
-        return {
+        const resolved = resolvePreviousFindings(review.previousFindings, previousFindings);
+        const stillOpenFindings = resolved.filter((finding) => finding.status === "still_present");
+        // Security findings are never blocking, so an open one does not reject the file.
+        const hasStillOpenBlocking = stillOpenFindings.some((finding) => finding.blocking);
+
+        /** @type {AIReviewResult} */
+        const result = {
             filename,
             severity,
             summary,
             suggestions,
-            securityFlags: Array.isArray(review.securityFlags)
-                ? review.securityFlags.filter(flag => typeof flag === "string")
-                : [],
+            securityFlags,
             // Fail closed: a "high" severity review is never auto-approved, even if the
             // model forgot to mark any individual suggestion as blocking.
-            approved: severity !== "high" && !hasBlockingSuggestion
+            approved: severity !== "high" && !hasBlockingSuggestion && !hasStillOpenBlocking
+        };
+
+        if (previousFindings.length > 0) {
+            result.isReReview = true;
+            result.fixedFindings = resolved.filter((finding) => finding.status === "fixed");
+            result.stillOpenFindings = stillOpenFindings;
         }
+
+        return result;
 
     } catch (error) {
         logger.error("Failed to parse AI reviewText response", { error: error.message, filename });
-        return fallbackReview(filename);
+        return fallbackReview(filename, previousFindings);
     }
 }
 
