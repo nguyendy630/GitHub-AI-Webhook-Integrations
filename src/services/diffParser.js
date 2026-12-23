@@ -73,6 +73,7 @@ class DiffParser {
         const addedLines = [];
 
         let newLineNumber = 0;
+        let inHunk = false;
 
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
@@ -84,11 +85,18 @@ class DiffParser {
 
             if (hunkMatch) {
                 newLineNumber = parseInt(hunkMatch[1], 10);
+                inHunk = true;
+                continue;
+            }
+
+            // "+++ b/file" is a file header only outside a hunk; inside one it is an added "++..." line.
+            if (!inHunk || line.startsWith("diff ")) {
+                inHunk = false;
                 continue;
             }
 
             // Added line
-            if (line.startsWith("+") && !line.startsWith("+++")) {
+            if (line.startsWith("+")) {
                 addedLines.push({
                     lineNumber: newLineNumber,
                     content: line.slice(1),
@@ -116,7 +124,8 @@ class DiffParser {
         const lines = patch.split("\n");
         const deletedLines = [];
 
-        let newLineNumber = 0;
+        let oldLineNumber = 0;
+        let inHunk = false;
 
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
@@ -125,24 +134,31 @@ class DiffParser {
             const hunkMatch = line.match(/^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/);
 
             if (hunkMatch) {
-                newLineNumber = parseInt(hunkMatch[1], 10);
+                oldLineNumber = parseInt(hunkMatch[1], 10);
+                inHunk = true;
+                continue;
+            }
+
+            // "--- a/file" is a file header only outside a hunk; inside one it is a deleted "--..." line.
+            if (!inHunk || line.startsWith("diff ")) {
+                inHunk = false;
                 continue;
             }
 
             // Removed line
-            if (line.startsWith("-") && !line.startsWith("---")) {
+            if (line.startsWith("-")) {
                 deletedLines.push({
-                    lineNumber: newLineNumber,
+                    lineNumber: oldLineNumber,
                     content: line.slice(1),
                 });
 
-                newLineNumber++;
+                oldLineNumber++;
                 continue;
             }
 
             // Context line
             if (line.startsWith(" ")) {
-                newLineNumber++;
+                oldLineNumber++;
                 continue;
             }
         }
