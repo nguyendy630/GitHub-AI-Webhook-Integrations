@@ -8,7 +8,7 @@ jest.mock("../../src/utils/logger", () => ({
     error: mockError,
 }));
 
-describe("WebhookHandler.queueReview", () => {
+describe("queueReview", () => {
     const handler = require("../../src/webhooks/handler");
     const prInfo = { number: 42, repoName: "repo", repoOwner: "owner" };
 
@@ -37,5 +37,37 @@ describe("WebhookHandler.queueReview", () => {
             prNumber: 42,
             error: failure,
         });
+    });
+});
+
+describe("handleEvent", () => {
+    const handler = require("../../src/webhooks/handler");
+    const payload = {
+        action: "opened",
+        pull_request: { number: 42 },
+        repository: { name: "repo", full_name: "owner/repo", owner: { login: "owner" } },
+    };
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+    });
+
+    it("resolves and logs when the review cannot be queued", async () => {
+        mockAdd.mockRejectedValue(new Error("Redis unavailable"));
+
+        await expect(handler.handleEvent("pull_request", payload, "delivery-1")).resolves.toBeUndefined();
+        expect(mockError).toHaveBeenCalledWith("Error handling webhook event", {
+            eventType: "pull_request",
+            deliveryId: "delivery-1",
+            error: "Redis unavailable",
+        });
+    });
+
+    it("resolves and logs when the payload is malformed", async () => {
+        await expect(handler.handleEvent("pull_request", { action: "opened" }, "delivery-2")).resolves.toBeUndefined();
+        expect(mockAdd).not.toHaveBeenCalled();
+        expect(mockError).toHaveBeenCalledWith("Error handling webhook event", expect.objectContaining({
+            deliveryId: "delivery-2",
+        }));
     });
 });

@@ -1,9 +1,6 @@
 // End-to-end harness: webhook payload -> handler -> queue -> worker -> GitHub comment.
 // Only the external systems are faked (Redis/BullMQ, OpenAI, GitHub REST).
 // Everything in src/ between them runs for real.
-process.env.OPENAI_API_KEY = "test-key";
-process.env.GH_TOKEN = "test-token";
-
 const mockQueuedJobs = [];
 const mockProcessors = [];
 const mockCreateResponse = jest.fn();
@@ -25,7 +22,8 @@ jest.mock("bullmq", () => ({
         return { on: jest.fn(), close: jest.fn() };
     },
 }));
-jest.mock("../../src/queue/redisConnection", () => ({ connection: { host: "localhost", port: 6379 } }));
+let mockOctokit;
+jest.mock("../../src/services/octokitClient", () => ({ getOctokit: async () => mockOctokit }));
 jest.mock("openai", () => ({
     OpenAI: function OpenAI() {
         return { responses: { create: mockCreateResponse } };
@@ -33,9 +31,7 @@ jest.mock("openai", () => ({
 }));
 jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
-const handler = require("../../src/webhooks/handler");
-const services = require("../../src/services/services");
-require("../../src/queue/reviewWorker");
+let handler;
 
 const MARKER = "<!-- ai-code-review -->";
 const BOT = { login: "review-bot", type: "Bot" };
@@ -130,11 +126,12 @@ describe("review pipeline (webhook -> queue -> worker -> GitHub)", () => {
             changes: 2,
             patch: "@@ -1,2 +1,2 @@\n const a = 1;\n-let i = 0;\n+let i = 1;",
         }];
-        services.octokit = github.octokit;
-        services.commentLocks = new Map();
-        services.authenticatedLogin = null;
-        services.authenticatedLoginSource = null;
-        services.authenticatedLoginPromise = null;
+        mockOctokit = github.octokit;
+        // Fresh module state: services caches the bot login and comment locks.
+        jest.resetModules();
+        mockProcessors.length = 0;
+        handler = require("../../src/webhooks/handler");
+        require("../../src/queue/reviewWorker");
     });
 
     it("turns a PR opened webhook into exactly one marked review comment", async () => {

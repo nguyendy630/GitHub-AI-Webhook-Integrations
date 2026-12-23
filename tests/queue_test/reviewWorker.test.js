@@ -14,7 +14,7 @@ jest.mock("bullmq", () => ({
         return { on: jest.fn() };
     },
 }));
-jest.mock("../../src/queue/redisConnection", () => ({ connection: { host: "localhost", port: 6379 } }));
+jest.mock("../../src/config", () => ({ config: { redis: { host: "localhost", port: 6379 } } }));
 jest.mock("../../src/services/services", () => ({
     getPRFiles: mockGetPRFiles,
     getPullRequest: mockGetPullRequest,
@@ -22,10 +22,10 @@ jest.mock("../../src/services/services", () => ({
     findExistingReviewComment: mockFindExistingReviewComment,
 }));
 jest.mock("../../src/services/diffParser", () => ({ analyzeDiff: mockAnalyzeDiff }));
-jest.mock("../../src/services/aiReviewer", () => jest.fn().mockImplementation(() => ({
+jest.mock("../../src/services/aiReviewer", () => ({
     shouldReviewFile: mockShouldReviewFile,
     reviewCode: mockReviewCode,
-})));
+}));
 jest.mock("../../src/utils/commentFormatter", () => ({ formatReviewsAsMarkdown: mockFormatReviewsAsMarkdown }));
 jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 

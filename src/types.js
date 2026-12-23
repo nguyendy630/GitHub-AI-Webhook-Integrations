@@ -2,7 +2,7 @@
 // `/** @typedef {import("../types").ReviewJobData} ReviewJobData */`.
 
 /**
- * Payload of a `pr-review` BullMQ job, written by WebhookHandler.queueReview()
+ * Payload of a `pr-review` BullMQ job, written by webhooks/handler queueReview()
  * and read by the review worker.
  * @typedef {object} ReviewJobData
  * @property {string} owner
@@ -19,7 +19,7 @@
  */
 
 /**
- * Per-file result of AIReviewer.reviewCode().
+ * Per-file result of aiReviewer.reviewCode().
  * @typedef {object} AIReviewResult
  * @property {string} filename
  * @property {ReviewSeverity} severity

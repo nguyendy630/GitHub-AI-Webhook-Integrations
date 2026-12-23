@@ -1,15 +1,16 @@
-process.env.OPENAI_API_KEY = process.env.OPENAI_API_KEY || "test-key";
+const mockCreate = jest.fn();
 
+jest.mock("../../src/config", () => ({ config: { openaiApiKey: "test-key", reviewModel: "test-model" } }));
+jest.mock("openai", () => ({ OpenAI: jest.fn(() => ({ responses: { create: mockCreate } })) }));
 jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
-const AIReviewer = require("../../src/services/aiReviewer");
+const reviewer = require("../../src/services/aiReviewer");
 
 const SEVERITIES = ["none", "low", "medium", "high"];
 const FILE = { filename: "src/app.js", patch: "@@ -1 +1 @@\n-a\n+b" };
 
 function reviewerReturning(outputText) {
-    const reviewer = new AIReviewer();
-    reviewer.ai = { responses: { create: jest.fn().mockResolvedValue({ output_text: outputText }) } };
+    mockCreate.mockResolvedValue({ output_text: outputText });
     return reviewer;
 }
 
@@ -92,8 +93,7 @@ describe("AIReviewer.reviewCode output boundary", () => {
     });
 
     it("returns a failed review when the OpenAI call rejects", async () => {
-        const reviewer = new AIReviewer();
-        reviewer.ai = { responses: { create: jest.fn().mockRejectedValue(new Error("429 rate limited")) } };
+        mockCreate.mockRejectedValue(new Error("429 rate limited"));
 
         const review = await reviewer.reviewCode(FILE, {});
 

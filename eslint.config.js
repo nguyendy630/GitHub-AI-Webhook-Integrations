@@ -25,14 +25,14 @@ module.exports = [
         "error",
         {
           selector: "ImportExpression",
-          message: "src/ is CommonJS. Only ESM-only packages may be loaded with import(); see GithubService.getOctoKit().",
+          message: "src/ is CommonJS. Only ESM-only packages may be loaded with import(); see src/services/octokitClient.js.",
         },
       ],
     },
   },
   {
     // @octokit/rest is ESM-only, so it is the one dynamic import() in src/.
-    files: ["src/services/services.js"],
+    files: ["src/services/octokitClient.js"],
     rules: {
       "no-restricted-syntax": "off",
     },

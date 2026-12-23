@@ -94,21 +94,6 @@ describe("webhook endpoint", () => {
 
     const flush = () => new Promise(resolve => setImmediate(resolve));
 
-    it("logs an async processing failure without sending a second response", async () => {
-        mockHandleEvent.mockRejectedValue(new Error("queue down"));
-        const res = expressLikeResponse();
-
-        await mockRoutes["/api/webhooks"](signedRequest(), res);
-        await flush();
-
-        expect(res.statusCodes).toEqual([200]);
-        expect(res.json).toHaveBeenCalledTimes(1);
-        expect(mockLogger.error).toHaveBeenCalledWith(
-            "Error processing review job",
-            expect.objectContaining({ error: "queue down" }),
-        );
-    });
-
     it("does not send a second response when event handling throws synchronously after the 200", async () => {
         mockHandleEvent.mockImplementation(() => { throw new Error("sync boom"); });
         const res = expressLikeResponse();
