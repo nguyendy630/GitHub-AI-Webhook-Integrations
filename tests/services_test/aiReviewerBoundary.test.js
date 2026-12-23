@@ -1,0 +1,103 @@
+process.env.OPENAI_API_KEY = process.env.OPENAI_API_KEY || "test-key";
+
+jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
+
+const AIReviewer = require("../../src/services/aiReviewer");
+
+const SEVERITIES = ["none", "low", "medium", "high"];
+const FILE = { filename: "src/app.js", patch: "@@ -1 +1 @@\n-a\n+b" };
+
+function reviewerReturning(outputText) {
+    const reviewer = new AIReviewer();
+    reviewer.ai = { responses: { create: jest.fn().mockResolvedValue({ output_text: outputText }) } };
+    return reviewer;
+}
+
+function expectReviewContract(review) {
+    expect(review.filename).toBe(FILE.filename);
+    expect(SEVERITIES).toContain(review.severity);
+    expect(typeof review.summary).toBe("string");
+    expect(review.summary.length).toBeGreaterThan(0);
+    expect(Array.isArray(review.suggestions)).toBe(true);
+    for (const s of review.suggestions) {
+        expect(typeof s.text).toBe("string");
+        expect(typeof s.blocking).toBe("boolean");
+    }
+    expect(Array.isArray(review.securityFlags)).toBe(true);
+    for (const flag of review.securityFlags) {
+        expect(typeof flag).toBe("string");
+    }
+    expect(typeof review.approved).toBe("boolean");
+}
+
+const malformedOutputs = [
+    ["out-of-enum severity", JSON.stringify({ severity: "critical", summary: "SQL injection" })],
+    ["numeric severity", JSON.stringify({ severity: 3, summary: "bad" })],
+    ["non-string summary", JSON.stringify({ severity: "low", summary: { text: "nested" } })],
+    ["whitespace-only summary", JSON.stringify({ severity: "low", summary: "   " })],
+    ["JSON array root", JSON.stringify([{ severity: "low", summary: "x" }])],
+    ["JSON null root", "null"],
+    ["JSON number root", "42"],
+    ["prose instead of JSON", "Looks good to me!"],
+    ["truncated JSON", '{"severity": "high", "summary": "cut off'],
+];
+
+describe("AIReviewer.reviewCode output boundary", () => {
+    it.each(malformedOutputs)("treats %s as a failed review, never an approval", async (_label, output) => {
+        const review = await reviewerReturning(output).reviewCode(FILE, {});
+
+        expectReviewContract(review);
+        expect(review.reviewFailed).toBe(true);
+        expect(review.approved).toBe(false);
+    });
+
+    it("normalizes severity casing and whitespace instead of approving an uppercase HIGH", async () => {
+        const output = JSON.stringify({ severity: " HIGH ", summary: "Auth bypass", suggestions: [] });
+
+        const review = await reviewerReturning(output).reviewCode(FILE, {});
+
+        expectReviewContract(review);
+        expect(review.severity).toBe("high");
+        expect(review.approved).toBe(false);
+        expect(review.reviewFailed).toBeUndefined();
+    });
+
+    it("keeps only string security flags", async () => {
+        const output = JSON.stringify({
+            severity: "medium",
+            summary: "Mixed flags",
+            securityFlags: ["XSS", 7, null, { kind: "csrf" }, "SSRF"],
+        });
+
+        const review = await reviewerReturning(output).reviewCode(FILE, {});
+
+        expectReviewContract(review);
+        expect(review.securityFlags).toEqual(["XSS", "SSRF"]);
+    });
+
+    it("accepts a markdown-fenced JSON reply", async () => {
+        const output = "```json\n" + JSON.stringify({ severity: "low", summary: "Nit" }) + "\n```";
+
+        const review = await reviewerReturning(output).reviewCode(FILE, {});
+
+        expectReviewContract(review);
+        expect(review).toMatchObject({ severity: "low", summary: "Nit", approved: true });
+    });
+
+    it("returns a failed review when the model returns no text", async () => {
+        const review = await reviewerReturning("").reviewCode(FILE, {});
+
+        expectReviewContract(review);
+        expect(review.reviewFailed).toBe(true);
+    });
+
+    it("returns a failed review when the OpenAI call rejects", async () => {
+        const reviewer = new AIReviewer();
+        reviewer.ai = { responses: { create: jest.fn().mockRejectedValue(new Error("429 rate limited")) } };
+
+        const review = await reviewer.reviewCode(FILE, {});
+
+        expectReviewContract(review);
+        expect(review.reviewFailed).toBe(true);
+    });
+});

@@ -1,6 +1,8 @@
 const logger = require("../utils/logger");
 const { OpenAI } = require("openai");
 
+const SEVERITIES = ["none", "low", "medium", "high"];
+
 class AIReviewer {
     constructor() {
         if (!process.env.OPENAI_API_KEY) {
@@ -139,8 +141,13 @@ class AIReviewer {
             review = JSON.parse(review);
 
 
-            // Basic validation of the reviewText structure (Severity and Summary are required)
-            if (!review || typeof review !== "object" || !review.severity || !review.summary) {
+            const isObject = review !== null && typeof review === "object" && !Array.isArray(review);
+            const severity = isObject && typeof review.severity === "string"
+                ? review.severity.trim().toLowerCase()
+                : null;
+            const summary = isObject && typeof review.summary === "string" ? review.summary.trim() : "";
+
+            if (!SEVERITIES.includes(severity) || !summary) {
                 logger.warn("Invalid reviewText format from OpenAI", { filename, reviewText });
                 return this._fallbackReview(filename);
             }
@@ -150,13 +157,15 @@ class AIReviewer {
 
             return {
                 filename,
-                severity: review.severity,
-                summary: review.summary,
+                severity,
+                summary,
                 suggestions,
-                securityFlags: Array.isArray(review.securityFlags) ? review.securityFlags : [],
+                securityFlags: Array.isArray(review.securityFlags)
+                    ? review.securityFlags.filter(flag => typeof flag === "string")
+                    : [],
                 // Fail closed: a "high" severity review is never auto-approved, even if the
                 // model forgot to mark any individual suggestion as blocking.
-                approved: review.severity !== "high" && !hasBlockingSuggestion
+                approved: severity !== "high" && !hasBlockingSuggestion
             }
 
         } catch (error) {
