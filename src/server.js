@@ -81,7 +81,7 @@ app.post("/api/webhooks", async (req, res) => {
 });
 
 // Error Handling middleware.
-app.use((err, req, res, next) => {
+app.use((err, req, res, _next) => {
     logger.error("Unhandled error", { error: err.message });
     res.status(500).json({ message: "Someting Went Wrong!" });
 });

@@ -7,6 +7,7 @@ try {
         throw new Error("Redis connection must include a valid host and port.");
     }
 
+    /** @type {Queue<import("../types").ReviewJobData>} */
     const reviewQueue = new Queue("pr-review", {
         connection,
         defaultJobOptions: {

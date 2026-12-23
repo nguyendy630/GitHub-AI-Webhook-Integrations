@@ -1,51 +1,46 @@
 const js = require("@eslint/js");
+const globals = require("globals");
 
 module.exports = [
+  {
+    ignores: ["node_modules/", "coverage/", "app.js"],
+  },
   js.configs.recommended,
   {
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "commonjs",
-      globals: {
-        module: "writable",
-        exports: "writable",
-        require: "readonly",
-        process: "readonly",
-        __dirname: "readonly",
-        __filename: "readonly",
-        console: "readonly",
-        Buffer: "readonly",
-        URL: "readonly",
-        URLSearchParams: "readonly",
-        setTimeout: "readonly",
-        setInterval: "readonly",
-        setImmediate: "readonly",
-        clearTimeout: "readonly",
-        clearInterval: "readonly",
-        global: "readonly",
-      },
+      globals: globals.node,
     },
     rules: {
-      "no-unused-vars": "warn",
+      "no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+    },
+  },
+  {
+    files: ["src/**/*.js"],
+    rules: {
+      "no-console": "error",
+      // Static import/export is already a parse error under sourceType "commonjs".
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "ImportExpression",
+          message: "src/ is CommonJS. Only ESM-only packages may be loaded with import(); see GithubService.getOctoKit().",
+        },
+      ],
+    },
+  },
+  {
+    // @octokit/rest is ESM-only, so it is the one dynamic import() in src/.
+    files: ["src/services/services.js"],
+    rules: {
+      "no-restricted-syntax": "off",
     },
   },
   {
     files: ["tests/**/*.js"],
     languageOptions: {
-      globals: {
-        describe: "readonly",
-        it: "readonly",
-        test: "readonly",
-        expect: "readonly",
-        jest: "readonly",
-        beforeEach: "readonly",
-        afterEach: "readonly",
-        beforeAll: "readonly",
-        afterAll: "readonly",
-      },
+      globals: globals.jest,
     },
-  },
-  {
-    ignores: ["node_modules/", "app.js"],
   },
 ];

@@ -596,12 +596,12 @@ class GithubService {
     // @TODO
     /**
      * Post inline comment on specific pull request.
-     * @param {String} owner
-     * @param {String} repo
-     * @param {number} prNumber
-     * @param {String} comment
+     * @param {String} _owner
+     * @param {String} _repo
+     * @param {number} _prNumber
+     * @param {String} _comment
      */
-    async postInLineComment(owner, repo, prNumber, comment) {
+    async postInLineComment(_owner, _repo, _prNumber, _comment) {
         try {
             // not yet implemented
         } catch (error) {

@@ -100,7 +100,7 @@ class WebhookHandler {
      * @param {object} payload
      */
     async handlePullRequestReview(payload) {
-        const { action, review, pull_request } = payload;
+        const { review, pull_request } = payload;
 
         logger.info("Review submitted", {
             prNumber: pull_request.number,
