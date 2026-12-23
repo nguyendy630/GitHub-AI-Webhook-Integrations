@@ -27,10 +27,11 @@ Harm: a reviewer reads an AI comment for the previous commit, or a newer "no iss
   - `RecheckHead` → second `services.getPullRequest`; skip when `latestPullRequest.headSha !== reviewedHeadSha`
   - `PostComment` → `services.postPRComment`
   - `PushHead` → the PR head moves from `sha-old` to `sha-new`
+  - `withPrReviewLock` → only one worker may run a given PR from the first fetch through post or skip
 - Worker count: 2, matching `concurrency: 2` on the BullMQ worker
 - One head move
 
-Sync commit: `49cbc8679644300924533920f1c5963546b603d1`
+Sync commit: `953ec4d78d9796d3e8f43c48a906d3fc0cff3288`
 
 Move that commit forward only after you confirm this model still describes `processReview` at the new commit.
 
@@ -39,12 +40,13 @@ Move that commit forward only after you confirm this model still describes `proc
 - SHA values are abstracted to two ranks: old then new. More than one push is out of scope.
 - GitHub, Redis, and OpenAI are not modeled. `getPullRequest` is assumed to return the head at the moment of that call.
 - `postPRComment` is one step. The in-process comment lock in `src/services/services.js` is not modeled.
+- After the head recheck, `processReview` may call `findExistingReviewComment` and, if that comment changed, `getPullRequest` again before posting. Those calls are not separate model steps. When the existing comment is unchanged, a push after the recheck can still be posted. The replay uses that case.
 - Jobs always have valid `owner`, `repo`, and `prNumber`.
 - A pass covers this model and these bounds, not the whole webhook server.
 
 ## Current findings
 
-The current code **fails** both properties. Do not weaken the invariants to make them pass. Do not change product code unless asked.
+The current code **fails** `PostOnlyCurrentHead`. `NoOlderOverwrite` holds because `withPrReviewLock` keeps a second job for the same PR from starting until the first job finishes. Do not weaken the invariants to make them pass. Do not change product code unless asked.
 
 **PostOnlyCurrentHead.** Shortest path:
 
@@ -56,12 +58,7 @@ The current code **fails** both properties. Do not weaken the invariants to make
 
 The recheck and the post are separate steps. A push between them is invisible to `processReview`.
 
-**NoOlderOverwrite.** Shortest path:
-
-1. Worker 1 fetches, reviews, and rechecks `sha-old`.
-2. The PR head moves to `sha-new`.
-3. Worker 2 fetches, reviews, rechecks, and posts the `sha-new` review.
-4. Worker 1 posts the `sha-old` review on top.
+**NoOlderOverwrite.** The lock makes the older overlapping path impossible: Worker 2 cannot fetch until Worker 1 posts or skips. Replay should print `REPLAY_SERIALIZED`.
 
 Replay both paths on the real `processReview` with:
 
@@ -69,7 +66,7 @@ Replay both paths on the real `processReview` with:
 node .cursor/skills/verify-stale-review/scripts/replay-stale-post.js
 ```
 
-`BUG_REPRODUCED` means both TLC paths happened in the real function. That is a model-sync result, not a product pass: exit 0 currently means the stale-post bugs still reproduce. `REPLAY_SERIALIZED` also exits 0: the second job made no fetch progress while the first was paused, and the older review did not post last. `REPLAY_FINDING` means `processReview` posted without the modeled recheck, or a serialized run still let the older review post last. `REPLAY_MISS` means the jobs were not serialized and the older-overwrite path did not reproduce. If the sync check already failed, treat `REPLAY_FINDING` or `REPLAY_MISS` as the scratch or code break. If the sync check passed and an unserialized path does not reproduce, treat the model as wrong until the mismatch is explained.
+`REPLAY_SERIALIZED` is the expected current result: the first path still posts a stale review, and the second job does not start while the first is paused. That is a model-sync result, not a product pass. `BUG_REPRODUCED` means both paths happened, so the lock is gone and the model is stale. `REPLAY_FINDING` means `processReview` posted without the modeled recheck, or a serialized run still let the older review post last. `REPLAY_MISS` means the jobs were not serialized and the older-overwrite path did not reproduce. If the sync check already failed, treat `REPLAY_FINDING` or `REPLAY_MISS` as the scratch or code break. If the sync check passed and the first path does not reproduce, treat the model as wrong until the mismatch is explained.
 
 These findings were confirmed at the sync commit above. Unit test `does not overwrite a newer review when the PR head moved` only covers a head move *before* the recheck.
 
@@ -89,7 +86,7 @@ These findings were confirmed at the sync commit above. Unit test `does not over
 5. If `/statechart` cannot find TLC, install a Java 11+ runtime and set `TLA2TOOLS` to a `tla2tools.jar` (this repo last ran TLC 2.19 / TLA+ tools v1.7.4). Then rerun `/statechart`.
 6. Replay any counterexample with `replay-stale-post.js`.
 
-Expected current result: `/statechart` reports `PostOnlyCurrentHead` and `NoOlderOverwrite` broken, with the paths above. `TypeOK`, `SkipWhenHeadMoved`, `CheckedOnlyWhenHeadMatched`, and `NoDeadlock` hold. On `StaleReviewBroken.tla`, `CheckedOnlyWhenHeadMatched` also breaks, because a moved head can still reach `checked`.
+Expected current result: `/statechart` reports `PostOnlyCurrentHead` broken, with the path above. `NoOlderOverwrite`, `TypeOK`, `SkipWhenHeadMoved`, `CheckedOnlyWhenHeadMatched`, and `NoDeadlock` hold. On `StaleReviewBroken.tla`, `CheckedOnlyWhenHeadMatched` also breaks, because a moved head can still reach `checked`.
 
 ## When the code changes
 

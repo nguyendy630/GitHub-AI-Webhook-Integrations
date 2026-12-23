@@ -13,9 +13,10 @@ VARIABLES
     comment,
     postedHead,
     recheckedHead,
-    pushed
+    pushed,
+    lock
 
-vars == <<head, pc, seen, comment, postedHead, recheckedHead, pushed>>
+vars == <<head, pc, seen, comment, postedHead, recheckedHead, pushed, lock>>
 
 Pcs == {"idle", "fetched", "reviewed", "checked", "posted", "skipped"}
 
@@ -27,36 +28,40 @@ Init ==
     /\ postedHead = [w \in Workers |-> 0]
     /\ recheckedHead = [w \in Workers |-> 0]
     /\ pushed = FALSE
+    /\ lock = 0
 
 PushHead ==
     /\ pushed = FALSE
     /\ head = 1
     /\ head' = 2
     /\ pushed' = TRUE
-    /\ UNCHANGED <<pc, seen, comment, postedHead, recheckedHead>>
+    /\ UNCHANGED <<pc, seen, comment, postedHead, recheckedHead, lock>>
 
 FetchHead(w) ==
     /\ pc[w] = "idle"
+    /\ lock = 0
     /\ pc' = [pc EXCEPT ![w] = "fetched"]
     /\ seen' = [seen EXCEPT ![w] = head]
+    /\ lock' = w
     /\ UNCHANGED <<head, comment, postedHead, recheckedHead, pushed>>
 
 FinishReview(w) ==
     /\ pc[w] = "fetched"
     /\ pc' = [pc EXCEPT ![w] = "reviewed"]
-    /\ UNCHANGED <<head, seen, comment, postedHead, recheckedHead, pushed>>
+    /\ UNCHANGED <<head, seen, comment, postedHead, recheckedHead, pushed, lock>>
 
 RecheckHead(w) ==
     /\ pc[w] = "reviewed"
     /\ recheckedHead' = [recheckedHead EXCEPT ![w] = head]
     /\ pc' = [pc EXCEPT ![w] = "checked"]
-    /\ UNCHANGED <<head, seen, comment, postedHead, pushed>>
+    /\ UNCHANGED <<head, seen, comment, postedHead, pushed, lock>>
 
 PostComment(w) ==
     /\ pc[w] = "checked"
     /\ comment' = seen[w]
     /\ postedHead' = [postedHead EXCEPT ![w] = head]
     /\ pc' = [pc EXCEPT ![w] = "posted"]
+    /\ lock' = 0
     /\ UNCHANGED <<head, seen, recheckedHead, pushed>>
 
 Done ==
@@ -92,6 +97,7 @@ TypeOK ==
     /\ head \in {1, 2}
     /\ comment \in {0, 1, 2}
     /\ pushed \in BOOLEAN
+    /\ lock \in (Workers \cup {0})
     /\ \A w \in Workers:
          /\ pc[w] \in Pcs
          /\ seen[w] \in {0, 1, 2}

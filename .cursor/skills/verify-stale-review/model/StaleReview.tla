@@ -8,6 +8,7 @@
      RecheckHead -> getPullRequest again; skip if head moved
      PostComment -> postPRComment
    PushHead may happen between any of those steps.
+   withPrReviewLock lets only one worker run a given PR at a time.
 *)
 EXTENDS Naturals, FiniteSets
 
@@ -20,9 +21,10 @@ VARIABLES
     comment,       \* 0 = no comment, else sha rank last posted
     postedHead,    \* head value at the moment that worker posted
     recheckedHead, \* head observed by RecheckHead
-    pushed         \* TRUE after the one allowed PushHead
+    pushed,        \* TRUE after the one allowed PushHead
+    lock           \* 0 when free, else the worker holding withPrReviewLock
 
-vars == <<head, pc, seen, comment, postedHead, recheckedHead, pushed>>
+vars == <<head, pc, seen, comment, postedHead, recheckedHead, pushed, lock>>
 
 Pcs == {"idle", "fetched", "reviewed", "checked", "posted", "skipped"}
 
@@ -34,16 +36,19 @@ Init ==
     /\ postedHead = [w \in Workers |-> 0]
     /\ recheckedHead = [w \in Workers |-> 0]
     /\ pushed = FALSE
+    /\ lock = 0
 
 PushHead ==
     /\ pushed = FALSE
     /\ head = 1
     /\ head' = 2
     /\ pushed' = TRUE
-    /\ UNCHANGED <<pc, seen, comment, postedHead, recheckedHead>>
+    /\ UNCHANGED <<pc, seen, comment, postedHead, recheckedHead, lock>>
 
 FetchHead(w) ==
     /\ pc[w] = "idle"
+    /\ lock = 0
+    /\ lock' = w
     /\ pc' = [pc EXCEPT ![w] = "fetched"]
     /\ seen' = [seen EXCEPT ![w] = head]
     /\ UNCHANGED <<head, comment, postedHead, recheckedHead, pushed>>
@@ -51,14 +56,16 @@ FetchHead(w) ==
 FinishReview(w) ==
     /\ pc[w] = "fetched"
     /\ pc' = [pc EXCEPT ![w] = "reviewed"]
-    /\ UNCHANGED <<head, seen, comment, postedHead, recheckedHead, pushed>>
+    /\ UNCHANGED <<head, seen, comment, postedHead, recheckedHead, pushed, lock>>
 
 RecheckHead(w) ==
     /\ pc[w] = "reviewed"
     /\ recheckedHead' = [recheckedHead EXCEPT ![w] = head]
     /\ IF head = seen[w]
-         THEN pc' = [pc EXCEPT ![w] = "checked"]
-         ELSE pc' = [pc EXCEPT ![w] = "skipped"]
+         THEN /\ pc' = [pc EXCEPT ![w] = "checked"]
+              /\ UNCHANGED lock
+         ELSE /\ pc' = [pc EXCEPT ![w] = "skipped"]
+              /\ lock' = 0
     /\ UNCHANGED <<head, seen, comment, postedHead, pushed>>
 
 PostComment(w) ==
@@ -66,6 +73,7 @@ PostComment(w) ==
     /\ comment' = seen[w]
     /\ postedHead' = [postedHead EXCEPT ![w] = head]
     /\ pc' = [pc EXCEPT ![w] = "posted"]
+    /\ lock' = 0
     /\ UNCHANGED <<head, seen, recheckedHead, pushed>>
 
 Done ==
@@ -105,6 +113,7 @@ TypeOK ==
     /\ head \in {1, 2}
     /\ comment \in {0, 1, 2}
     /\ pushed \in BOOLEAN
+    /\ lock \in (Workers \cup {0})
     /\ \A w \in Workers:
          /\ pc[w] \in Pcs
          /\ seen[w] \in {0, 1, 2}
