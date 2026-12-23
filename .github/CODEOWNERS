@@ -10,9 +10,8 @@
 # AI prompt: changes every review's verdict and cost
 /src/services/reviewPrompt.js   @nguyendy630
 
-# Supply chain
+# Supply chain: new dependencies. Lockfile churn is gated by the Dependency Review check.
 /package.json                   @nguyendy630
-/package-lock.json              @nguyendy630
 
 # Gates: CI, lint rules, review routing, agent permissions
 /.github/workflows/             @nguyendy630

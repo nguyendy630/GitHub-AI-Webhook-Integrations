@@ -1,0 +1,18 @@
+# Blocks PRs that add dependencies with known high/critical vulnerabilities.
+# Replaces human review of package-lock.json (see .github/CODEOWNERS).
+name: Dependency Review
+
+on: [pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    name: Dependency Review
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high

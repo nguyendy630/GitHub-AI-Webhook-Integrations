@@ -48,7 +48,6 @@
       - "src/queue/reviewQueue.js"
       - "src/services/reviewPrompt.js"
       - "package.json"
-      - "package-lock.json"
       - ".github/workflows/**"
       - ".github/CODEOWNERS"
       - "eslint.config.js"
