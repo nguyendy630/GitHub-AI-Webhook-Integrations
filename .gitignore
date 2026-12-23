@@ -62,3 +62,4 @@ dump.rdb
 # Agent worktrees
 .claude/worktrees/
 .worktrees/
+.claude/settings.local.json
