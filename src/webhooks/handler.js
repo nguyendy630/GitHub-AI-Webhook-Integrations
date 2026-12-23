@@ -78,6 +78,7 @@ async function handlePullRequest(payload) {
         body: pull_request.body,
         repoName: repository.name,
         repoOwner: repository.owner.login,
+        headSha: pull_request.head.sha,
     };
 
     await queueReview(prInfo);
@@ -100,8 +101,19 @@ async function handlePullRequestReview(payload) {
 }
 
 /**
- * Enqueues a PR review job.
- * @param {object} prInfo
+ * One review per PR head commit. BullMQ ignores an add whose jobId it still
+ * holds, so a redelivered webhook does not pay for a second review.
+ * BullMQ rejects custom ids that contain ":" or parse as integers.
+ * @param {{repoOwner: string, repoName: string, number: number, headSha: string}} prInfo
+ * @returns {string}
+ */
+function reviewJobId(prInfo) {
+    return `${prInfo.repoOwner}/${prInfo.repoName}#${prInfo.number}@${prInfo.headSha}`;
+}
+
+/**
+ * Enqueues a PR review job, deduplicated per head commit.
+ * @param {{repoOwner: string, repoName: string, number: number, headSha: string}} prInfo
  */
 async function queueReview(prInfo) {
     logger.info("Queueing PR for review", {
@@ -115,7 +127,7 @@ async function queueReview(prInfo) {
             owner: prInfo.repoOwner,
             repo: prInfo.repoName,
             prNumber: prInfo.number,
-        });
+        }, { jobId: reviewJobId(prInfo) });
     } catch (error) {
         logger.error("Failed to enqueue PR review job", {
             owner: prInfo.repoOwner,

@@ -10,7 +10,7 @@ jest.mock("../../src/utils/logger", () => ({
 
 describe("queueReview", () => {
     const handler = require("../../src/webhooks/handler");
-    const prInfo = { number: 42, repoName: "repo", repoOwner: "owner" };
+    const prInfo = { number: 42, repoName: "repo", repoOwner: "owner", headSha: "abc123" };
 
     beforeEach(() => {
         jest.clearAllMocks();
@@ -23,7 +23,7 @@ describe("queueReview", () => {
             owner: "owner",
             repo: "repo",
             prNumber: 42,
-        });
+        }, { jobId: "owner/repo#42@abc123" });
     });
 
     it("logs queue failures with context and rethrows", async () => {
@@ -44,7 +44,7 @@ describe("handleEvent", () => {
     const handler = require("../../src/webhooks/handler");
     const payload = {
         action: "opened",
-        pull_request: { number: 42 },
+        pull_request: { number: 42, head: { sha: "abc123" } },
         repository: { name: "repo", full_name: "owner/repo", owner: { login: "owner" } },
     };
 

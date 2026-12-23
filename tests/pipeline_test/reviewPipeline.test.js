@@ -10,7 +10,10 @@ jest.mock("bullmq", () => ({
         return {
             name,
             opts,
+            // Mirrors BullMQ: adding a jobId the queue still holds returns the existing job.
             add: async (jobName, data, jobOpts) => {
+                const existing = jobOpts && jobOpts.jobId && mockQueuedJobs.find(j => j.opts && j.opts.jobId === jobOpts.jobId);
+                if (existing) return existing;
                 const job = { id: String(mockQueuedJobs.length + 1), name: jobName, data, opts: jobOpts, attemptsMade: 0 };
                 mockQueuedJobs.push(job);
                 return job;
@@ -84,10 +87,10 @@ function createFakeGitHub() {
     return { state, octokit };
 }
 
-function pullRequestEvent(action = "opened") {
+function pullRequestEvent(action = "opened", headSha = "sha-1") {
     return {
         action,
-        pull_request: { number: 7, title: "Add parser", body: "" },
+        pull_request: { number: 7, title: "Add parser", body: "", head: { sha: headSha } },
         repository: { name: "repo", full_name: "acme/repo", owner: { login: "acme" } },
     };
 }
@@ -168,12 +171,33 @@ describe("review pipeline (webhook -> queue -> worker -> GitHub)", () => {
         expect(comments[0].body).not.toContain("First pass");
     });
 
-    it("a duplicate webhook delivery processed concurrently still yields one comment", async () => {
-        aiReplies({ severity: "low", summary: "Concurrent" });
-        const [first] = await deliver("pull_request", pullRequestEvent("opened"));
-        const [second] = await deliver("pull_request", pullRequestEvent("opened"));
+    it("a redelivered webhook for the same head commit runs one paid AI review", async () => {
+        aiReplies({ severity: "low", summary: "Once" });
 
-        await Promise.all([runJob(first), runJob(second)]);
+        const first = await deliver("pull_request", pullRequestEvent("opened"));
+        const redelivered = await deliver("pull_request", pullRequestEvent("opened"));
+        expect(first).toHaveLength(1);
+        expect(redelivered).toHaveLength(0);
+
+        await runJob(first[0]);
+
+        expect(mockCreateResponse).toHaveBeenCalledTimes(1);
+        expect(botReviewComments(github.state)).toHaveLength(1);
+    });
+
+    it("a new head commit enqueues a fresh review", async () => {
+        const [first] = await deliver("pull_request", pullRequestEvent("opened", "sha-1"));
+        const [second] = await deliver("pull_request", pullRequestEvent("synchronize", "sha-2"));
+
+        expect(second).toBeDefined();
+        expect(second.id).not.toBe(first.id);
+    });
+
+    it("the same job run twice concurrently still yields one comment", async () => {
+        aiReplies({ severity: "low", summary: "Concurrent" });
+        const [job] = await deliver("pull_request", pullRequestEvent("opened"));
+
+        await Promise.all([runJob(job), runJob({ ...job, attemptsMade: 1 })]);
 
         expect(botReviewComments(github.state)).toHaveLength(1);
     });
@@ -184,7 +208,7 @@ describe("review pipeline (webhook -> queue -> worker -> GitHub)", () => {
 
         github.state.headSha = "sha-2";
         aiReplies({ severity: "none", summary: "Clean" });
-        await runJob((await deliver("pull_request", pullRequestEvent("synchronize")))[0]);
+        await runJob((await deliver("pull_request", pullRequestEvent("synchronize", "sha-2")))[0]);
 
         const comments = botReviewComments(github.state);
         expect(comments).toHaveLength(1);
