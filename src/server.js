@@ -43,7 +43,7 @@ app.use((err, req, res, _next) => {
 });
 
 function start() {
-    const worker = require("./queue/reviewWorker");
+    const { worker } = require("./queue/reviewWorker");
 
     // Graceful shutdown: close the BullMQ worker so in-flight jobs finish.
     const shutdown = (signal) => async () => {

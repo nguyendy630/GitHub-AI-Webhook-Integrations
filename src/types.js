@@ -30,4 +30,68 @@
  * @property {true} [reviewFailed] Set only on the fallback result when the model call or parse failed.
  */
 
+/**
+ * A changed file as returned by services getPRFiles().
+ * @typedef {object} PRFile
+ * @property {string} filename
+ * @property {string} status
+ * @property {number} additions
+ * @property {number} deletions
+ * @property {number} changes
+ * @property {string} [patch] Absent for binary or very large diffs.
+ * @property {string} blobUrl
+ * @property {string} rawUrl
+ * @property {string} [previousFilename]
+ */
+
+/**
+ * PR details as returned by services getPullRequest().
+ * @typedef {object} PullRequestInfo
+ * @property {number} number
+ * @property {string} title
+ * @property {string | null} body
+ * @property {string} state
+ * @property {string} author
+ * @property {string} baseBranch
+ * @property {string} headBranch
+ * @property {string} baseSha
+ * @property {string} headSha
+ * @property {number} additions
+ * @property {number} deletions
+ * @property {number} changedFiles
+ * @property {boolean | null} mergeable
+ * @property {string} url
+ */
+
+/**
+ * The fields of a GitHub issue comment this app reads.
+ * @typedef {object} GitHubComment
+ * @property {number} id
+ * @property {string} [body]
+ * @property {{login?: string, type?: string} | null} [user]
+ */
+
+/**
+ * One added or deleted line from a unified diff, numbered on its own side.
+ * @typedef {object} DiffLine
+ * @property {number} lineNumber
+ * @property {string} content
+ */
+
+/**
+ * The fields of a GitHub `pull_request` webhook payload this app reads.
+ * Signed by GitHub but not shape-checked; handleEvent logs any TypeError.
+ * @typedef {object} PullRequestEventPayload
+ * @property {string} action
+ * @property {{number: number, title: string, body: string | null, head: {sha: string}}} pull_request
+ * @property {{name: string, full_name: string, owner: {login: string}}} repository
+ */
+
+/**
+ * The fields of a GitHub `pull_request_review` webhook payload this app reads.
+ * @typedef {object} PullRequestReviewEventPayload
+ * @property {{state: string, user: {login: string}}} review
+ * @property {{number: number}} pull_request
+ */
+
 module.exports = {};

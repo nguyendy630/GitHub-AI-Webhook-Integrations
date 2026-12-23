@@ -3,16 +3,30 @@ const { OpenAI } = require("openai");
 const { config } = require("../config");
 const { buildReviewPrompt } = require("./reviewPrompt");
 
+/** @typedef {import("../types").AIReviewResult} AIReviewResult */
+/** @typedef {import("../types").ReviewSeverity} ReviewSeverity */
+/** @typedef {import("../types").ReviewSuggestion} ReviewSuggestion */
+/** @typedef {import("../types").PRFile} PRFile */
+
+/** @type {readonly string[]} */
 const SEVERITIES = ["none", "low", "medium", "high"];
+
+/**
+ * @param {string} value
+ * @returns {value is ReviewSeverity}
+ */
+function isSeverity(value) {
+    return SEVERITIES.includes(value);
+}
 
 const client = new OpenAI({ apiKey: config.openaiApiKey });
 logger.info("AIReviewer initialized.", { model: config.reviewModel });
 
 /**
  * Reviews a file using OpenAI.
- * @param {object} file
+ * @param {PRFile} file
  * @param {object} analysis
- * @returns {object} structured review
+ * @returns {Promise<AIReviewResult>}
  */
 async function reviewCode(file, analysis) {
     try {
@@ -39,7 +53,7 @@ async function reviewCode(file, analysis) {
 /**
  * Safe fallback review object when OpenAI fails or returns empty.
  * @param {string} filename
- * @returns {object}
+ * @returns {AIReviewResult}
  */
 function fallbackReview(filename) {
     return {
@@ -58,7 +72,7 @@ function fallbackReview(filename) {
  * rather than trusting the model's output as-is.
  * @param {*} suggestions
  * @param {string} filename
- * @returns {Array<{text: string, blocking: boolean}>}
+ * @returns {ReviewSuggestion[]}
  */
 function normalizeSuggestions(suggestions, filename) {
     if (!Array.isArray(suggestions)) return [];
@@ -76,22 +90,18 @@ function normalizeSuggestions(suggestions, filename) {
  * Parses the AI review response into a structured format.
  * @param {string} reviewText
  * @param {string} filename
- * @returns {object}
+ * @returns {AIReviewResult}
  */
 function parseReview(reviewText, filename) {
     try {
         // Removing markdown fencing if it is present.
-        let review = reviewText.replace(/```json|```/g, '').replace(/```/g, "").trim();
-        review = JSON.parse(review);
+        const parsed = JSON.parse(reviewText.replace(/```json|```/g, "").trim());
+        /** @type {Record<string, unknown>} */
+        const review = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+        const severity = typeof review.severity === "string" ? review.severity.trim().toLowerCase() : "";
+        const summary = typeof review.summary === "string" ? review.summary.trim() : "";
 
-
-        const isObject = review !== null && typeof review === "object" && !Array.isArray(review);
-        const severity = isObject && typeof review.severity === "string"
-            ? review.severity.trim().toLowerCase()
-            : null;
-        const summary = isObject && typeof review.summary === "string" ? review.summary.trim() : "";
-
-        if (!SEVERITIES.includes(severity) || !summary) {
+        if (!isSeverity(severity) || !summary) {
             logger.warn("Invalid reviewText format from OpenAI", { filename, reviewText });
             return fallbackReview(filename);
         }
@@ -120,7 +130,7 @@ function parseReview(reviewText, filename) {
 
 /**
  * Decides which files from getPRFiles() should be reviewed by the AI.
- * @param {*} file from getPRFiles() method.
+ * @param {PRFile} file
  * @returns {boolean}
  */
 function shouldReviewFile(file) {

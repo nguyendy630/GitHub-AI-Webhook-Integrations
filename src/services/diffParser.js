@@ -1,5 +1,7 @@
 const logger = require("../utils/logger");
 
+/** @typedef {import("../types").DiffLine} DiffLine */
+
 const JAVASCRIPT_FUNCTION_PATTERNS = {
     function: /^\s*(export\s+)?(async\s+)?function\s+\w+\s*\(/,
     arrow: /^\s*(export\s+)?(const|let|var)\s+\w+\s*=\s*(async\s*)?\([^)]*\)\s*=>/,
@@ -50,7 +52,7 @@ const EXCLUDE_PATTERNS = {
 /**
  * Parses patch for added lines.
  * @param {string} patch
- * @returns {Array{}} Array of (objects) added lines
+ * @returns {DiffLine[]} Added lines, numbered on the new side
  */
 function getAddedLines(patch) {
     const lines = patch.split("\n");
@@ -102,7 +104,7 @@ function getAddedLines(patch) {
 /**
  * Parses patch for removed lines.
  * @param {string} patch
- * @returns {Array{}} Array of (object) removed lines
+ * @returns {DiffLine[]} Removed lines, numbered on the old side
  */
 function getDeletedLines(patch) {
     const lines = patch.split("\n");
@@ -241,16 +243,17 @@ function isTestFile(filename) {
  *
  * Any other remaining patterns not found will be detected using AI instead.
  * 
- * @param {Array<{lineNumber: number, context: string}>} addedLines
- * @param {string} language
+ * @param {DiffLine[]} addedLines
+ * @param {string | null} language
  */
 function containsNewFunctions(addedLines, language) {
-    // Functions to be added.
+    /** @type {string[]} */
     const functions = [];
 
     let results = {
         hasNewFunctions: false,
         newFunctions: functions,
+        /** @type {number[]} */
         lineNumbers: [],
         language: language,
     };
@@ -267,7 +270,7 @@ function containsNewFunctions(addedLines, language) {
 
     // Iterate through each added line.
     addedLines.forEach((lineObj) => {
-        const currentContext = lineObj.context ?? lineObj.content ?? "";
+        const currentContext = lineObj.content;
 
         if (!currentContext) {
             return;
@@ -305,8 +308,9 @@ function containsNewFunctions(addedLines, language) {
  * 
  * Any other remaining patterns not found will be detected using AI instead.
  *
- * @param {String} addedLines
- * @param {string} language
+ * @param {string | DiffLine[]} addedLines
+ * @param {string | null} language
+ * @returns {boolean}
  */
 function containsImports(addedLines, language) {
     let importPattern = IMPORT_PATTERNS[language];
@@ -320,7 +324,7 @@ function containsImports(addedLines, language) {
     }
 
     return addedLines.some((lineObj) => {
-        const line = lineObj.context ?? lineObj.content ?? "";
+        const line = lineObj.content;
         return importPattern.test(line);
     });
 }
@@ -335,8 +339,9 @@ function containsImports(addedLines, language) {
  * - java
  * - go
  * - ruby
- * @param {Array<{ lineNumber: number, context: string }>} addedLines
- * returns {Array<{ lineNumber: number, context: string }>} addedTest
+ * @param {DiffLine[]} addedLines
+ * @param {string | null} language
+ * @returns {boolean}
  */
 function hasTestChanges(addedLines, language) {
     let addedTest = [];
@@ -348,7 +353,7 @@ function hasTestChanges(addedLines, language) {
     }
 
     addedLines.forEach((lineObj) => {
-        const line = lineObj.context ?? lineObj.content ?? "";
+        const line = lineObj.content;
 
         if (testPattern.test(line)) {
             addedTest.push(line);

@@ -20,6 +20,18 @@ function validateJobData(data) {
     }
 }
 
+/**
+ * @param {import("../types").PRFile} file
+ * @returns {file is import("../types").PRFile & {patch: string}}
+ */
+function isReviewableFile(file) {
+    return Boolean(
+        file &&
+        typeof file.filename === "string" && file.filename.trim() &&
+        typeof file.patch === "string" && file.patch.length > 0
+    );
+}
+
 function limitCommentLength(commentBody) {
     if (commentBody.length <= MAX_COMMENT_LENGTH) {
         return commentBody;
@@ -45,11 +57,7 @@ async function processReview(job) {
         throw new Error("GitHub returned an invalid PR files response.");
     }
 
-    const validFiles = files.filter(file => (
-        file &&
-        typeof file.filename === "string" && file.filename.trim() &&
-        typeof file.patch === "string" && file.patch.length > 0
-    ));
+    const validFiles = files.filter(isReviewableFile);
     const filesToReview = validFiles.filter(file => aiReviewer.shouldReviewFile(file));
 
     logger.info("Files selected for review", {
@@ -73,9 +81,9 @@ async function processReview(job) {
         });
 
         const results = await Promise.allSettled(reviewPromises);
-        const reviews = results
-            .filter(result => result.status === "fulfilled" && !result.value.reviewFailed)
-            .map(result => result.value);
+        const reviews = results.flatMap(result => (
+            result.status === "fulfilled" && !result.value.reviewFailed ? [result.value] : []
+        ));
         const failedCount = results.length - reviews.length;
 
         logger.info("Reviews completed", {
@@ -140,12 +148,11 @@ worker.on("completed", (job) => {
 
 worker.on("failed", (job, error) => {
     logger.error("Review job failed", {
-        jobId: job.id,
-        pr: job.data.prNumber,
-        attempt: job.attemptsMade,
+        jobId: job?.id,
+        pr: job?.data.prNumber,
+        attempt: job?.attemptsMade,
         error: error.message,
     });
 });
 
-module.exports = worker;
-module.exports.processReview = processReview;
+module.exports = { worker, processReview };

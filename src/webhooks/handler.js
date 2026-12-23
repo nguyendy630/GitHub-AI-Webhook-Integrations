@@ -21,7 +21,7 @@ async function handleEvent(eventType, payload, deliveryId) {
 /**
  * Dispatches a webhook event to its handler.
  * @param {string} eventType
- * @param {object} payload
+ * @param {any} payload Signed by GitHub; its shape depends on eventType.
  */
 async function routeEvent(eventType, payload) {
     logger.info("Processing webhook event", {
@@ -55,7 +55,7 @@ async function routeEvent(eventType, payload) {
 
 /**
  * Handles pull request events.
- * @param {object} payload
+ * @param {import("../types").PullRequestEventPayload} payload
  */
 async function handlePullRequest(payload) {
     const { action, pull_request, repository } = payload;
@@ -86,7 +86,7 @@ async function handlePullRequest(payload) {
 
 /**
  * Handles pull request review events.
- * @param {object} payload
+ * @param {import("../types").PullRequestReviewEventPayload} payload
  */
 async function handlePullRequestReview(payload) {
     const { review, pull_request } = payload;

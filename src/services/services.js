@@ -2,6 +2,8 @@ const logger = require("../utils/logger");
 const { config } = require("../config");
 const { getOctokit } = require("./octokitClient");
 
+/** @typedef {import("../types").GitHubComment} GitHubComment */
+
 const REVIEW_COMMENT_MARKER = "<!-- ai-code-review -->";
 const COMMENTS_PER_PAGE = 100;
 const FILES_PER_PAGE = 100;
@@ -10,8 +12,11 @@ const FILES_PER_PAGE = 100;
 const commentLocks = new Map();
 
 // The bot's GitHub login and where it came from: "github", "config", or "comment".
+/** @type {string | null} */
 let authenticatedLogin = null;
+/** @type {"github" | "config" | "comment" | null} */
 let authenticatedLoginSource = null;
+/** @type {Promise<string | null> | null} */
 let authenticatedLoginPromise = null;
 
 /**
@@ -19,8 +24,7 @@ let authenticatedLoginPromise = null;
  * @param {string} owner
  * @param {string} repo
  * @param {number} prNumber
- *
- * @returns {object}
+ * @returns {Promise<import("../types").PullRequestInfo>}
  */
 async function getPullRequest(owner, repo, prNumber) {
     const octokit = await getOctokit();
@@ -60,8 +64,7 @@ async function getPullRequest(owner, repo, prNumber) {
  * @param {String} owner
  * @param {String} repo
  * @param {number} prNumber
- *
- * @returns {Array{object}}
+ * @returns {Promise<import("../types").PRFile[]>}
  */
 async function getPRFiles(owner, repo, prNumber) {
     const octokit = await getOctokit();
@@ -148,7 +151,7 @@ function withReviewMarker(commentBody) {
  * @param {string} owner
  * @param {string} repo
  * @param {number} prNumber
- * @returns {Promise<Array<object>>}
+ * @returns {Promise<GitHubComment[]>}
  */
 async function listPRComments(owner, repo, prNumber) {
     const octokit = await getOctokit();
@@ -240,7 +243,7 @@ async function fetchAuthenticatedLogin() {
 
 /**
  * Remembers the bot login from a comment the API just created or updated.
- * @param {object} comment
+ * @param {GitHubComment} comment
  */
 function rememberAuthenticatedLogin(comment) {
     const login = comment && comment.user && comment.user.login;
@@ -255,7 +258,7 @@ function rememberAuthenticatedLogin(comment) {
 /**
  * Compares GitHub logins case-insensitively and accepts a bare app slug
  * for Bot comments that use the `[bot]` suffix.
- * @param {object} comment
+ * @param {GitHubComment} comment
  * @param {string} botLogin
  * @returns {boolean}
  */
@@ -272,7 +275,7 @@ function loginsMatch(comment, botLogin) {
     }
 
     if (actual === expected) {
-        const commentIsBot = comment.user.type === "Bot" || actual.endsWith("[bot]");
+        const commentIsBot = comment.user?.type === "Bot" || actual.endsWith("[bot]");
         // A bare configured slug must not match a human account of the same name.
         if (!expected.endsWith("[bot]") && !commentIsBot && authenticatedLoginSource === "config") {
             return false;
@@ -280,13 +283,13 @@ function loginsMatch(comment, botLogin) {
         return true;
     }
 
-    const commentIsBot = comment.user.type === "Bot" || actual.endsWith("[bot]");
+    const commentIsBot = comment.user?.type === "Bot" || actual.endsWith("[bot]");
     return commentIsBot && !expected.endsWith("[bot]") && actual === `${expected}[bot]`;
 }
 
 /**
  * Returns true when a comment is this bot's marked AI review comment.
- * @param {object} comment
+ * @param {GitHubComment} comment
  * @param {string|null} botLogin
  * @returns {boolean}
  */
@@ -303,7 +306,7 @@ function isBotReviewComment(comment, botLogin) {
  * @param {string} owner
  * @param {string} repo
  * @param {number} prNumber
- * @returns {Promise<Array<object>>}
+ * @returns {Promise<GitHubComment[]>}
  */
 async function findBotReviewComments(owner, repo, prNumber) {
     const comments = await listPRComments(owner, repo, prNumber);
@@ -316,7 +319,7 @@ async function findBotReviewComments(owner, repo, prNumber) {
  * @param {string} owner
  * @param {string} repo
  * @param {number} prNumber
- * @returns {Promise<object|null>}
+ * @returns {Promise<GitHubComment | null>}
  */
 async function findExistingReviewComment(owner, repo, prNumber) {
     const matches = await findBotReviewComments(owner, repo, prNumber);
@@ -361,7 +364,7 @@ async function withPrCommentLock(owner, repo, prNumber, work) {
  * @param {number} prNumber
  * @param {string} body
  * @param {number} writtenId
- * @returns {Promise<object|null>}
+ * @returns {Promise<GitHubComment | null>}
  */
 async function reconcileReviewComments(owner, repo, prNumber, body, writtenId) {
     const octokit = await getOctokit();
@@ -411,7 +414,7 @@ async function reconcileReviewComments(owner, repo, prNumber, body, writtenId) {
  * @param {string} repo
  * @param {number} prNumber
  * @param {string} commentBody
- * @returns {object} comment data from GitHub API
+ * @returns {Promise<GitHubComment>} The review comment as GitHub stored it
  */
 async function postPRComment(owner, repo, prNumber, commentBody) {
     const octokit = await getOctokit();

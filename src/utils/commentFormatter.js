@@ -4,8 +4,7 @@ const logger = require("./logger");
  * Formats an array of AI reviews into a GitHub PR comment with collapsible details.
  * Only includes files with severity > 'none' (i.e., files that need attention).
  *
- * @param {Array<object>} reviews - Array of review objects with structure:
- *   { filename, severity, summary, suggestions[], securityFlags[], approved }
+ * @param {import("../types").AIReviewResult[]} reviews
  *
  * @returns {string} - Formatted markdown comment body, or empty string if no issues
  */
