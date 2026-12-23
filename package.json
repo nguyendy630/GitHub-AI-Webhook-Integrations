@@ -14,7 +14,6 @@
     "author": "",
     "license": "ISC",
     "dependencies": {
-        "@ngrok/ngrok": "^1.7.0",
         "@octokit/rest": "^22.0.1",
         "bullmq": "^5.79.1",
         "dotenv": "^17.2.3",

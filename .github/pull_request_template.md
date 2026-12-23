@@ -16,5 +16,5 @@
 
 ## Risk
 
-- [ ] Touches a high-risk path from `.github/CODEOWNERS` (signature verification, webhook routing, queue retry, AI prompt, dependencies, CI, lint config, agent permissions). If checked, say which and why it is safe.
+- [ ] Touches a high-risk path from `.github/CODEOWNERS` (signature verification, queue retry, AI prompt, dependencies, CI, lint config, agent permissions). If checked, say which and why it is safe.
 - [ ] Adds or renames an environment variable in `src/config.js`. If checked, say which deployments need it set before merge.

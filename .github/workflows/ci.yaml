@@ -90,12 +90,8 @@ jobs:
       - name: Run tests with coverage thresholds
         run: npm run test:coverage
         env:
-          # Secrets are stored in: GitHub Repo > Settings > Secrets and Variables > Actions
-          # They are NEVER exposed in logs — GitHub masks them automatically.
           NODE_ENV: test
-          # Uncomment these once you've added the secrets in GitHub Settings:
-          # ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          # WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          # Tests use dummy config from tests/setupEnv.js; no secrets needed.
 
   # ------------------------------------------------------------
   # JOB 3: SECURITY AUDIT
