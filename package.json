@@ -34,6 +34,9 @@
     },
     "description": "",
     "jest": {
+        "roots": [
+            "<rootDir>/tests"
+        ],
         "collectCoverageFrom": [
             "src/**/*.js"
         ],

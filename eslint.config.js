@@ -3,7 +3,7 @@ const globals = require("globals");
 
 module.exports = [
   {
-    ignores: ["node_modules/", "coverage/", "app.js"],
+    ignores: ["node_modules/", "coverage/", "app.js", ".claude/worktrees/", ".worktrees/"],
   },
   js.configs.recommended,
   {
