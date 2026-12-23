@@ -161,21 +161,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Run the build script if one exists, otherwise syntax-check the entry point
       # Syntax-check every file under src/. Fails the job on any error.
       - name: Verify app can load
         run: |
           set -e
           for f in $(find src -name '*.js'); do node --check "$f"; done
-
-      # Write a summary table to the GitHub Actions UI (visible under the run)
-      - name: Write CI summary
-        run: |
-          echo "## CI Pipeline Complete" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Job | Result |" >> $GITHUB_STEP_SUMMARY
-          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Lint | Passed |" >> $GITHUB_STEP_SUMMARY
-          echo "| Tests | Passed |" >> $GITHUB_STEP_SUMMARY
-          echo "| Security Audit | Passed |" >> $GITHUB_STEP_SUMMARY
-          echo "| Build Check | Passed |" >> $GITHUB_STEP_SUMMARY
