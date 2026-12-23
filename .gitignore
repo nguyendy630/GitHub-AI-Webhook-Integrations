@@ -58,5 +58,8 @@ yarn-error.log
 .env*.local
 test.json
 test.js
-CLAUDE.md
 dump.rdb
+# Agent worktrees
+.claude/worktrees/
+.worktrees/
+.claude/settings.local.json

@@ -1,23 +1,19 @@
-const originalApiKey = process.env.OPENAI_API_KEY;
-process.env.OPENAI_API_KEY = "test-key";
+const mockConfig = { openaiApiKey: "test-key", reviewModel: "gpt-5.4-nano" };
 
-const AIReviewer = require("../../src/services/aiReviewer");
+const mockCreate = jest.fn();
 
-afterAll(() => {
-    process.env.OPENAI_API_KEY = originalApiKey;
-});
+jest.mock("../../src/config", () => ({ config: mockConfig }));
+jest.mock("openai", () => ({ OpenAI: jest.fn(() => ({ responses: { create: mockCreate } })) }));
 
-describe("AIReviewer.buildReviewPrompt", () => {
-    let reviewer;
+const reviewer = require("../../src/services/aiReviewer");
+const { buildReviewPrompt } = require("../../src/services/reviewPrompt");
+
+describe("buildReviewPrompt", () => {
     const file = { filename: "src/auth.js", patch: "+hashPassword()" };
     const analysis = { addedLines: ["hashPassword()"], deletedLines: [], language: "javascript" };
 
-    beforeEach(() => {
-        reviewer = new AIReviewer();
-    });
-
     it("omits previous findings on a first review prompt", () => {
-        const prompt = reviewer.buildReviewPrompt(file, analysis);
+        const prompt = buildReviewPrompt(file, analysis);
 
         expect(prompt).toContain("## File:");
         expect(prompt).toContain("src/auth.js");
@@ -29,9 +25,9 @@ describe("AIReviewer.buildReviewPrompt", () => {
     });
 
     it("includes previous findings and re-review instructions when they exist", () => {
-        const prompt = reviewer.buildReviewPrompt(file, analysis, [
+        const prompt = buildReviewPrompt(file, analysis, [
             { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
-            { text: "Hardcoded credentials", kind: "security", blocking: true },
+            { text: "Hardcoded credentials", kind: "security", blocking: false },
         ]);
 
         expect(prompt).toContain("## Previous findings:");
@@ -44,12 +40,6 @@ describe("AIReviewer.buildReviewPrompt", () => {
 });
 
 describe("AIReviewer.parseReview", () => {
-    let reviewer;
-
-    beforeEach(() => {
-        reviewer = new AIReviewer();
-    });
-
     it("marks a high severity review as not approved even with no suggestions", () => {
         const raw = JSON.stringify({
             severity: "high",
@@ -197,7 +187,7 @@ describe("AIReviewer.parseReview", () => {
 
     it("does not reject a re-review solely because a previous security flag is still open", () => {
         const previousFindings = [
-            { text: "Hardcoded credentials", kind: "security", blocking: true },
+            { text: "Hardcoded credentials", kind: "security", blocking: false },
         ];
         const raw = JSON.stringify({
             severity: "low",
@@ -217,8 +207,9 @@ describe("AIReviewer.parseReview", () => {
 });
 
 describe("AIReviewer fallback", () => {
-    it("marks reviews that could not be generated as failed", () => {
-        const review = AIReviewer.prototype._fallbackReview("src/app.js");
+    it("marks reviews that could not be generated as failed", async () => {
+        mockCreate.mockRejectedValueOnce(new Error("OpenAI unavailable"));
+        const review = await reviewer.reviewCode({ filename: "src/app.js", patch: "+x" }, {});
 
         expect(review).toMatchObject({
             filename: "src/app.js",
@@ -228,31 +219,60 @@ describe("AIReviewer fallback", () => {
     });
 });
 
-describe("AIReviewer model selection", () => {
-    const originalModel = process.env.REVIEW_MODEL;
+describe("AIReviewer re-review fallback", () => {
+    it("keeps every previous finding open when the re-review fails", async () => {
+        mockCreate.mockResolvedValueOnce({ output_text: "" });
+        const previousFindings = [{ text: "Use bcrypt", kind: "suggestion", blocking: true }];
 
-    afterEach(() => {
-        if (originalModel === undefined) delete process.env.REVIEW_MODEL;
-        else process.env.REVIEW_MODEL = originalModel;
+        const review = await reviewer.reviewCode({ filename: "src/auth.js", patch: "+x" }, {}, previousFindings);
+
+        expect(review).toMatchObject({
+            reviewFailed: true,
+            approved: false,
+            isReReview: true,
+            fixedFindings: [],
+            stillOpenFindings: [{ text: "Use bcrypt", kind: "suggestion", blocking: true, status: "still_present" }],
+        });
     });
 
-    async function modelSentFor(reviewer) {
-        const create = jest.fn().mockResolvedValue({ output_text: "{}" });
-        reviewer.ai = { responses: { create } };
+    it("drops new findings that restate a previous one", () => {
+        const previousFindings = [
+            { text: "Use  bcrypt", kind: "suggestion", blocking: false },
+            { text: "Token in log", kind: "security", blocking: false },
+        ];
+        const raw = JSON.stringify({
+            severity: "low",
+            summary: "Same issues",
+            suggestions: [{ text: "use bcrypt", blocking: false }, { text: "New one", blocking: false }],
+            securityFlags: ["token in LOG", "", 7, "New flag"],
+            previousFindings: [{ id: 1, status: "bogus" }, null, { id: "2", status: "fixed" }],
+        });
+
+        const result = reviewer.parseReview(raw, "src/auth.js", previousFindings);
+
+        expect(result.suggestions).toEqual([{ text: "New one", blocking: false }]);
+        expect(result.securityFlags).toEqual(["New flag"]);
+        expect(result.stillOpenFindings).toHaveLength(2);
+    });
+});
+
+describe("AIReviewer model selection", () => {
+    afterEach(() => {
+        mockConfig.reviewModel = "gpt-5.4-nano";
+    });
+
+    async function modelSent() {
+        mockCreate.mockClear();
+        mockCreate.mockResolvedValue({ output_text: "{}" });
         await reviewer.reviewCode(
             { filename: "a.js", patch: "+x" },
             { addedLines: [], deletedLines: [], language: "javascript" }
         );
-        return create.mock.calls[0][0].model;
+        return mockCreate.mock.calls[0][0].model;
     }
 
-    it("sends REVIEW_MODEL to responses.create when set", async () => {
-        process.env.REVIEW_MODEL = "custom-model";
-        expect(await modelSentFor(new AIReviewer())).toBe("custom-model");
-    });
-
-    it("uses the default model when REVIEW_MODEL is unset", async () => {
-        delete process.env.REVIEW_MODEL;
-        expect(await modelSentFor(new AIReviewer())).toBe("gpt-5.4-nano");
+    it("sends the configured review model to responses.create", async () => {
+        mockConfig.reviewModel = "custom-model";
+        expect(await modelSent()).toBe("custom-model");
     });
 });

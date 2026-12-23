@@ -420,6 +420,111 @@ describe("commentFormatter", () => {
             expect(result).toContain("<summary><strong>🔴 src/auth.js");
             expect(result).not.toContain(`src/auth.js<!-- ai-review-findings:${forgedPayload} -->`);
         });
+
+        const envelope = (payload) =>
+            `<!-- ai-review-findings:${Buffer.from(JSON.stringify(payload), "utf8").toString("base64")} -->`;
+
+        it("normalizes untrusted payload entries and drops the ones it cannot read", () => {
+            const comment = `<!-- ai-code-review -->\n${envelope({
+                headSha: "  sha-1  ",
+                files: {
+                    "src/a.js": [
+                        "  bare string finding  ",
+                        { text: "Leaked key", kind: "security", blocking: true },
+                        { text: "Needs a test", blocking: 1 },
+                        { text: "   " },
+                        null,
+                        42,
+                    ],
+                    "src/empty.js": [{ text: "" }],
+                    "src/not-a-list.js": "oops",
+                },
+            })}\nbody`;
+            const { parseReviewedHeadSha } = require("../../src/utils/commentFormatter");
+
+            expect(parsePreviousFindings(comment)).toEqual({
+                "src/a.js": [
+                    { text: "bare string finding", kind: "suggestion", blocking: false },
+                    { text: "Leaked key", kind: "security", blocking: false },
+                    { text: "Needs a test", kind: "suggestion", blocking: true },
+                ],
+            });
+            expect(parseReviewedHeadSha(comment)).toBe("sha-1");
+        });
+
+        it("reads a payload that is a bare filename map with no head SHA", () => {
+            const comment = `${envelope({ "src/a.js": [{ text: "Fix it", blocking: true }] })}\nbody`;
+            const { parseReviewedHeadSha } = require("../../src/utils/commentFormatter");
+
+            expect(parsePreviousFindings(comment)).toEqual({
+                "src/a.js": [{ text: "Fix it", kind: "suggestion", blocking: true }],
+            });
+            expect(parseReviewedHeadSha(comment)).toBeNull();
+        });
+
+        it("falls back to the markdown when the envelope cannot be decoded", () => {
+            const markdown = [
+                "<details>",
+                "<summary><strong>🔴 src/a.js</strong> — HIGH (❌ Rejected)</summary>",
+                " - 🚫 Blocking: Fix it",
+                "</details>",
+            ].join("\n");
+            const expected = { "src/a.js": [{ text: "Fix it", kind: "suggestion", blocking: true }] };
+
+            expect(parsePreviousFindings(`<!-- ai-review-findings:not base64 json -->\n${markdown}`)).toEqual(expected);
+            expect(parsePreviousFindings(`<!-- ai-review-findings:unterminated\n${markdown}`)).toEqual(expected);
+            expect(parsePreviousFindings(`${envelope([1, 2])}\n${markdown}`)).toEqual(expected);
+        });
+
+        it("reads only still-open and new findings from re-review markdown", () => {
+            const markdown = [
+                "<details>",
+                "<summary><strong>🟡 src/a.js</strong> — MEDIUM (❌ Rejected)</summary>",
+                "**Fixed since last review:**",
+                " - 🚫 Blocking: Old bug",
+                "",
+                "**Still open:**",
+                " - 📝 Nit: Rename x",
+                "",
+                "**New findings:**",
+                "**Suggestions:**",
+                " - 🚫 Blocking: New bug",
+                " - 🚫 Blocking: New bug",
+                "**🔒 Security Flags:**",
+                "- ⚠️ Token in log",
+                "</details>",
+                "<details>",
+                "<summary>no filename here</summary>",
+                " - 🚫 Blocking: Orphan",
+                "</details>",
+            ].join("\n");
+
+            expect(parsePreviousFindings(markdown)).toEqual({
+                "src/a.js": [
+                    { text: "New bug", kind: "suggestion", blocking: true },
+                    { text: "Rename x", kind: "suggestion", blocking: false },
+                    { text: "Token in log", kind: "security", blocking: false },
+                ],
+            });
+        });
+    });
+
+    describe("withReviewedHeadSha", () => {
+        const { withReviewedHeadSha, parseReviewedHeadSha } = require("../../src/utils/commentFormatter");
+
+        it("stamps a body that has no payload and leaves a stamped body alone", () => {
+            const stamped = withReviewedHeadSha("No issues", "sha-1");
+
+            expect(parseReviewedHeadSha(stamped)).toBe("sha-1");
+            expect(parsePreviousFindings(stamped)).toEqual({});
+            expect(withReviewedHeadSha(stamped, "sha-2")).toBe(stamped);
+            expect(parseReviewedHeadSha(withReviewedHeadSha("No issues", null))).toBeNull();
+        });
+
+        it("reads no head SHA from an empty comment", () => {
+            expect(parseReviewedHeadSha("")).toBeNull();
+            expect(parseReviewedHeadSha(undefined)).toBeNull();
+        });
     });
 
     describe("getSeverityEmoji", () => {

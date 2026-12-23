@@ -1,0 +1,20 @@
+# Human review is reserved for these paths. Anything not listed merges on green checks.
+# Keep this list in sync with the `high-risk` rule in .github/labeler.yml.
+
+# Webhook signature verification: the only gate between the internet and a paid review
+/src/webhooks/verifySignature.js  @nguyendy630
+
+# Retry policy: each retry re-spends OpenAI tokens and can double-post comments
+/src/queue/reviewQueue.js       @nguyendy630
+
+# AI prompt: changes every review's verdict and cost
+/src/services/reviewPrompt.js   @nguyendy630
+
+# Supply chain: new dependencies. Lockfile churn is gated by the Dependency Review check.
+/package.json                   @nguyendy630
+
+# Gates: CI, lint rules, review routing, agent permissions
+/.github/workflows/             @nguyendy630
+/.github/CODEOWNERS             @nguyendy630
+/eslint.config.js               @nguyendy630
+/.claude/settings.json          @nguyendy630

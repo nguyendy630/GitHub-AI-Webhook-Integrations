@@ -1,30 +1,37 @@
-# Repo Info
+# GitHub AI webhook integrations
 
-Tool that connects with integrates GitHub pull requests and provides intelligent AI suggestions, to understand context, suggesting architectural improvements, and flagging potential security problems.
+This server reviews GitHub pull requests with OpenAI. When a pull request is opened, reopened, or updated, the server reviews each changed file and posts one summary comment on the pull request. A later push updates the same comment.
 
-# Setup
+## Set up
 
-## Using HTTPS to clone.
+1. Clone the repository.
 
-```bash
-git clone https://github.com/nguyendy630/GitHub-AI-Webhook-Integrations.git .
-```
+	```bash
+	git clone https://github.com/nguyendy630/GitHub-AI-Webhook-Integrations.git
+	```
 
-## Install Dependencies
-```bash
-npm install
-```
+2. Install dependencies.
 
-## Directory
-```
-node_modules
-src
-.env -> MUST ADD.
-.env.template -> TEMPLATE TO FOLLOW
-.gitignore
-LICENSE
-```
+	```bash
+	npm install
+	```
 
-## Webhook Integration is using Octokit for reading pull request information
-<a href="https://actions-cool.github.io/octokit-rest/api/actions
-">OctoKit API Documenation</a>
+3. Create a `.env` file in the repository root. `src/config.js` lists every variable, marks the required ones, and gives the defaults. The server exits at startup and names each missing required variable.
+4. Start Redis. The default address is `redis://localhost:6379`.
+5. Start the server on port 3000, or on `PORT` when you set it.
+
+	```bash
+	npm run dev
+	```
+
+6. In the GitHub webhook settings, point the payload URL at `/api/webhooks`, set the content type to `application/json`, and use the same secret as `GH_WEBHOOK`.
+
+## Check your changes
+
+Run `npm run check` before you push. CI runs the same lint, typecheck, and test steps.
+
+## Learn more
+
+- [docs/github-webhook-data-flow.md](docs/github-webhook-data-flow.md) explains how a webhook becomes a pull request comment.
+- [AGENTS.md](AGENTS.md) has the module map and the rules for AI coding agents.
+- The [Octokit REST API documentation](https://octokit.github.io/rest.js/) covers the GitHub client.

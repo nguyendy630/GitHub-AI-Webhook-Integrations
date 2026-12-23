@@ -1,0 +1,20 @@
+{
+  // Type-checks the JavaScript in src/ from its JSDoc; emits nothing.
+  // Run with `npm run typecheck`.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    // Most params in src/ have no JSDoc yet. Turn this on once they do.
+    "noImplicitAny": false,
+    // Catch blocks read error.message throughout src/.
+    "useUnknownInCatchVariables": false,
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "es2022",
+    "types": ["node"],
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.js"]
+}

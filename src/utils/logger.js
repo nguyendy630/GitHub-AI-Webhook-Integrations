@@ -1,10 +1,11 @@
 const winston = require("winston");
+const { config } = require("../config");
 
 /**
  * Custom logger setup for graceful error handling.
  */
 const logger = winston.createLogger({
-    level: process.env.LOG_LEVEL || "info",
+    level: config.logLevel,
     format: winston.format.combine(
         winston.format.timestamp(),
         winston.format.json(),

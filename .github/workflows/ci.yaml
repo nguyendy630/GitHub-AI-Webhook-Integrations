@@ -17,15 +17,10 @@ on:
   # Trigger on any push to these branches
   push:
     branches:
-      - master
-      - main
-      - "feature/**"   # matches feature/my-thing, feature/fix-bug, etc.
+      - "**"   # every branch: feature/, fix/, chore/, cursor/, claude/, ...
 
-  # Trigger when a Pull Request is opened or updated
+  # Trigger when a Pull Request is opened or updated, whatever its base branch
   pull_request:
-    branches:
-      - master
-      - main
 
 # ============================================================
 # JOBS: Each job runs in its own isolated virtual machine.
@@ -64,6 +59,10 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
+      # Step 5: Type-check src/ from its JSDoc (see tsconfig.json)
+      - name: Run TypeScript checkJs
+        run: npm run typecheck
+
   # ------------------------------------------------------------
   # JOB 2: TEST
   # Runs your automated test suite.
@@ -87,17 +86,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Run tests — expects a "test" script in your package.json.
-      # No tests yet? See SETUP_GUIDE.md for how to add Jest.
-      - name: Run tests
-        run: npm test --if-present
+      # Fails when coverage drops below package.json "jest.coverageThreshold".
+      - name: Run tests with coverage thresholds
+        run: npm run test:coverage
         env:
-          # Secrets are stored in: GitHub Repo > Settings > Secrets and Variables > Actions
-          # They are NEVER exposed in logs — GitHub masks them automatically.
           NODE_ENV: test
-          # Uncomment these once you've added the secrets in GitHub Settings:
-          # ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          # WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          # Tests use dummy config from tests/setupEnv.js; no secrets needed.
 
   # ------------------------------------------------------------
   # JOB 3: SECURITY AUDIT
@@ -167,26 +161,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Run the build script if one exists, otherwise syntax-check the entry point
+      # Syntax-check every file under src/. Fails the job on any error.
       - name: Verify app can load
         run: |
-          if npm run build --if-present 2>/dev/null; then
-            echo "Build script succeeded!"
-          else
-            echo "No build script found — running syntax check on entry point..."
-            node --check src/index.js 2>/dev/null || \
-            node --check src/server.js 2>/dev/null || \
-            echo "Syntax check passed."
-          fi
-
-      # Write a summary table to the GitHub Actions UI (visible under the run)
-      - name: Write CI summary
-        run: |
-          echo "## CI Pipeline Complete" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Job | Result |" >> $GITHUB_STEP_SUMMARY
-          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Lint | Passed |" >> $GITHUB_STEP_SUMMARY
-          echo "| Tests | Passed |" >> $GITHUB_STEP_SUMMARY
-          echo "| Security Audit | Passed |" >> $GITHUB_STEP_SUMMARY
-          echo "| Build Check | Passed |" >> $GITHUB_STEP_SUMMARY
+          set -e
+          for f in $(find src -name '*.js'); do node --check "$f"; done
