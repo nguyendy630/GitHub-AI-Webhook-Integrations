@@ -45,8 +45,13 @@ describe("buildComment", () => {
   });
 
   test("refuses to publish a reply that contains an Anthropic token", () => {
-    const leak = { result: `${REVIEW}\nsk-ant-oat01-example` };
+    const leak = { result: `${REVIEW}\nsk-ant-oat01-${"x".repeat(80)}` };
     expect(() => buildComment(leak, SHA)).toThrow("contains an Anthropic token");
+  });
+
+  test("publishes a review that only mentions the token prefix", () => {
+    const result = `${REVIEW}\nThe \`sk-ant-\` check looks right.`;
+    expect(buildComment({ result }, SHA)).toContain("`sk-ant-` check");
   });
 
   test.each([

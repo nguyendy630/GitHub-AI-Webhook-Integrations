@@ -9,7 +9,7 @@ const MAX_DIFF_CHARS = 200_000;
 const MAX_REVIEW_CHARS = 60_000;
 const REVIEW_START = "**TL;DR:**";
 const HTML_COMMENT = /<!--[\s\S]*?(-->|$)/g;
-const ANTHROPIC_TOKEN = /sk-ant-/;
+const ANTHROPIC_TOKEN = /sk-ant-[\w-]{20,}/;
 
 function buildRequest(pullRequest, diff) {
   const shownDiff =
