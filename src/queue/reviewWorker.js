@@ -7,6 +7,7 @@ const diffParser = require("../services/diffParser");
 const aiReviewer = require("../services/aiReviewer");
 const {
     formatReviewsAsMarkdown,
+    formatInlineComments,
     parsePreviousFindings,
     parseReviewedHeadSha,
     withReviewedHeadSha,
@@ -328,6 +329,21 @@ async function processReview(job) {
 
         await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));
         logger.info("PR comment posted successfully", { jobId: job.id, pr: prNumber, repo });
+
+        const inlineComments = formatInlineComments(reviews);
+        if (inlineComments.length > 0) {
+            try {
+                await services.ensureInlineReview(owner, repo, prNumber, reviewedHeadSha, inlineComments);
+            } catch (error) {
+                logger.error("Inline review failed; the findings are only in the summary comment", {
+                    jobId: job.id,
+                    pr: prNumber,
+                    repo,
+                    commentCount: inlineComments.length,
+                    error: error.message,
+                });
+            }
+        }
     });
 }
 

@@ -7,6 +7,7 @@ jest.mock("../../src/services/octokitClient", () => ({ getOctokit: async () => m
 jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
 const MARKER = "<!-- ai-code-review -->";
+const INLINE_MARKER = "<!-- ai-inline-review -->";
 
 function createOctokitMock() {
     return {
@@ -18,6 +19,10 @@ function createOctokitMock() {
         },
         users: {
             getAuthenticated: jest.fn(),
+        },
+        pulls: {
+            listReviews: jest.fn(),
+            createReview: jest.fn(),
         },
         rest: {
             pulls: {
@@ -340,5 +345,48 @@ describe("services review comments", () => {
         expect(octokit.rest.pulls.listFiles).toHaveBeenCalledTimes(2);
         expect(files).toHaveLength(101);
         expect(files[100].filename).toBe("later.js");
+    });
+
+    it("finds this bot's inline review for the commit beyond the first page", async () => {
+        const otherCommits = Array.from({ length: 100 }, (_, index) => ({
+            id: index + 1,
+            body: INLINE_MARKER,
+            commit_id: `sha-old-${index}`,
+            user: { login: "review-bot", type: "Bot" },
+        }));
+        const forCommit = { id: 101, body: INLINE_MARKER, commit_id: "sha-1", user: { login: "review-bot", type: "Bot" } };
+        octokit.pulls.listReviews.mockImplementation(async ({ page }) => ({ data: page === 1 ? otherCommits : [forCommit] }));
+
+        await services.ensureInlineReview("me", "project", 2, "sha-1", [{ path: "a.js", line: 3, body: "Nit" }]);
+
+        expect(octokit.pulls.createReview).not.toHaveBeenCalled();
+    });
+
+    it("creates an inline review when only another user's marked review is on the commit", async () => {
+        octokit.pulls.listReviews.mockResolvedValue({
+            data: [{ id: 1, body: INLINE_MARKER, commit_id: "sha-1", user: { login: "impostor", type: "User" } }],
+        });
+        octokit.pulls.createReview.mockResolvedValue({ data: { id: 2, user: { login: "review-bot", type: "Bot" } } });
+
+        await services.ensureInlineReview("me", "project", 2, "sha-1", [{ path: "a.js", line: 3, body: "Nit" }]);
+
+        expect(octokit.pulls.createReview).toHaveBeenCalledTimes(1);
+    });
+
+    it("recognizes its own inline review when identity lookup keeps failing", async () => {
+        const reviews = [];
+        octokit.users.getAuthenticated.mockRejectedValue(new Error("Forbidden"));
+        octokit.pulls.listReviews.mockImplementation(async () => ({ data: reviews }));
+        octokit.pulls.createReview.mockImplementation(async ({ body, commit_id }) => {
+            const review = { id: 1, body, commit_id, user: { login: "review-bot[bot]", type: "Bot" } };
+            reviews.push(review);
+            return { data: review };
+        });
+
+        const comments = [{ path: "a.js", line: 3, body: "Nit" }];
+        await services.ensureInlineReview("me", "project", 2, "sha-1", comments);
+        await services.ensureInlineReview("me", "project", 2, "sha-1", comments);
+
+        expect(reviews).toHaveLength(1);
     });
 });

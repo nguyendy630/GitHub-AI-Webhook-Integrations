@@ -1,6 +1,7 @@
 const logger = require("./logger");
 
 /** @typedef {import("../types").AIReviewResult} AIReviewResult */
+/** @typedef {import("../types").InlineComment} InlineComment */
 /** @typedef {import("../types").PreviousFinding} PreviousFinding */
 /** @typedef {import("../types").PreviousFindingsByFile} PreviousFindingsByFile */
 
@@ -70,6 +71,21 @@ function formatReviewsAsMarkdown(reviews, options = {}) {
         });
         return "";
     }
+}
+
+/**
+ * Turns each suggestion that has a line into an inline comment, for the files the summary comment shows.
+ * @param {AIReviewResult[]} reviews
+ * @returns {InlineComment[]}
+ */
+function formatInlineComments(reviews) {
+    return reviews.filter(shouldIncludeReview).flatMap((review) => (
+        review.suggestions.flatMap((suggestion) => (
+            suggestion.line === undefined
+                ? []
+                : [{ path: review.filename, line: suggestion.line, body: formatSuggestionLabel(suggestion) }]
+        ))
+    ));
 }
 
 /**
@@ -231,13 +247,19 @@ function formatFindingSection(title, findings) {
  * @returns {string}
  */
 function formatFindingLabel(finding) {
-    const text = sanitizeCommentText(finding.text);
-
     if (finding.kind === "security") {
-        return `⚠️ ${text}`;
+        return `⚠️ ${sanitizeCommentText(finding.text)}`;
     }
 
-    return finding.blocking ? `🚫 Blocking: ${text}` : `📝 Nit: ${text}`;
+    return formatSuggestionLabel(finding);
+}
+
+/**
+ * @param {{text: string, blocking: boolean}} suggestion
+ * @returns {string}
+ */
+function formatSuggestionLabel(suggestion) {
+    return `${suggestion.blocking ? "🚫 Blocking:" : "📝 Nit:"} ${sanitizeCommentText(suggestion.text)}`;
 }
 
 function formatSuggestions(suggestions) {
@@ -247,7 +269,7 @@ function formatSuggestions(suggestions) {
 
     let section = `**Suggestions:**\n`;
     suggestions.forEach((suggestion) => {
-        section += ` - ${suggestion.blocking ? "🚫 Blocking:" : "📝 Nit:" } ${sanitizeCommentText(suggestion.text)}\n`;
+        section += ` - ${formatSuggestionLabel(suggestion)}\n`;
     });
     section += `\n`;
     return section;
@@ -510,6 +532,7 @@ function extractFindingsFromText(text) {
 
 module.exports = {
     formatReviewsAsMarkdown,
+    formatInlineComments,
     getSeverityEmoji,
     parsePreviousFindings,
     parseReviewedHeadSha,

@@ -1,6 +1,6 @@
 # Agent guide
 
-This server receives GitHub pull request webhooks, reviews the changed files with OpenAI, and posts one summary comment on the pull request.
+This server receives GitHub pull request webhooks, reviews the changed files with OpenAI, and posts one summary comment on the pull request, plus one review with inline comments per commit when findings have a line.
 
 ## Commands
 
@@ -21,13 +21,13 @@ The modules are listed in request order. [docs/github-webhook-data-flow.md](docs
 | `src/webhooks/verifySignature.js` | HMAC check over the raw request body. |
 | `src/webhooks/handler.js` | Routes events and enqueues one review job per pull request head commit. |
 | `src/queue/reviewQueue.js` | BullMQ producer and retry policy. |
-| `src/queue/reviewWorker.js` | BullMQ consumer. Reads previous findings, then runs fetch, filter, analyze, review, format, and post. |
-| `src/services/services.js` | GitHub REST calls. Creates or updates the single marked review comment. |
+| `src/queue/reviewWorker.js` | BullMQ consumer. Reads previous findings, then runs fetch, filter, analyze, review, format, and post. Posts the summary comment before the inline review. |
+| `src/services/services.js` | GitHub REST calls. Creates or updates the single marked review comment, and creates one marked inline review per commit. |
 | `src/services/octokitClient.js` | Loads the ESM-only `@octokit/rest` client. |
 | `src/services/diffParser.js` | Parses a unified diff patch into added lines, deleted lines, and language facts. |
 | `src/services/aiReviewer.js` | Calls OpenAI and parses the reply into a review result. |
 | `src/services/reviewPrompt.js` | The prompt text sent to the model. |
-| `src/utils/commentFormatter.js` | Renders review results as the Markdown comment, and reads previous findings back from it. |
+| `src/utils/commentFormatter.js` | Renders review results as the Markdown comment and the inline comments, and reads previous findings back from it. |
 | `src/config.js` | The only reader of environment variables, and the list of them. |
 | `src/types.js` | JSDoc types for data that crosses a module boundary. |
 

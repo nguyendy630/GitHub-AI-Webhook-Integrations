@@ -30,6 +30,7 @@ jest.mock("../../src/utils/commentFormatter", () => {
     const actual = jest.requireActual("../../src/utils/commentFormatter");
     return {
         formatReviewsAsMarkdown: mockFormatReviewsAsMarkdown,
+        formatInlineComments: () => [],
         parsePreviousFindings: actual.parsePreviousFindings,
         parseReviewedHeadSha: actual.parseReviewedHeadSha,
         withReviewedHeadSha: actual.withReviewedHeadSha,

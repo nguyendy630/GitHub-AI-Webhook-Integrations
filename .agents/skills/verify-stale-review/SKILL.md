@@ -41,6 +41,7 @@ Move that commit forward only after you confirm this model still describes `proc
 - GitHub, Redis, and OpenAI are not modeled. `getPullRequest` is assumed to return the head at the moment of that call.
 - `postPRComment` is one step. The in-process comment lock in `src/services/services.js` is not modeled.
 - After the head recheck, `processReview` may call `findExistingReviewComment` and, if that comment changed, `getPullRequest` again before posting. Those calls are not separate model steps. When the existing comment is unchanged, a push after the recheck can still be posted. The replay uses that case.
+- `services.ensureInlineReview` runs after `services.postPRComment` and is not modeled. Its `commit_id` ties the inline review to the reviewed commit. The model releases the lock at `PostComment`, but the code holds it until the inline review ends, so the model only allows more interleavings than the code.
 - Jobs always have valid `owner`, `repo`, and `prNumber`.
 - `withPrReviewLock` stores locks in a process-local `Map`. Two worker processes, or two serverless instances, are not serialized. `NoOlderOverwrite` holds only inside one process.
 - A pass covers this model and these bounds, not the whole webhook server.
