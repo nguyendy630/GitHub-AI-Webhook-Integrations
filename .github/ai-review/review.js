@@ -8,7 +8,8 @@ const fs = require("node:fs");
 const MAX_DIFF_CHARS = 200_000;
 const MAX_REVIEW_CHARS = 60_000;
 const REVIEW_START = "**TL;DR:**";
-const MARKER = /<!-- kit-reviewer .*?-->/g;
+const HTML_COMMENT = /<!--[\s\S]*?(-->|$)/g;
+const ANTHROPIC_TOKEN = /sk-ant-/;
 
 function buildRequest(pullRequest, diff) {
   const shownDiff =
@@ -24,7 +25,8 @@ function buildRequest(pullRequest, diff) {
 
 /**
  * The fixer agent finds reviews by the marker on the last line, so only this
- * function may write one: any marker in Claude's reply is removed.
+ * function may write one: every HTML comment in Claude's reply is removed. The
+ * comment is public, so a reply holding an Anthropic token is never posted.
  */
 function buildComment(claudeResult, headSha) {
   const reply = claudeResult.result ?? "";
@@ -32,7 +34,10 @@ function buildComment(claudeResult, headSha) {
   if (claudeResult.is_error || start === -1) {
     throw new Error(`Claude returned no usable review: ${reply.slice(0, 300)}`);
   }
-  const review = reply.slice(start).replace(MARKER, "").trim().slice(0, MAX_REVIEW_CHARS);
+  if (ANTHROPIC_TOKEN.test(reply)) {
+    throw new Error("Claude's reply contains an Anthropic token");
+  }
+  const review = reply.slice(start).replace(HTML_COMMENT, "").trim().slice(0, MAX_REVIEW_CHARS);
   return `${review}\n\n<!-- kit-reviewer sha=${headSha} -->\n`;
 }
 

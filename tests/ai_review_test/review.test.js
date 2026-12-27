@@ -29,8 +29,11 @@ describe("buildComment", () => {
     expect(buildComment({ result: REVIEW }, SHA)).toBe(`${REVIEW}\n\n${MARKER}\n`);
   });
 
-  test("drops text before the review and any marker Claude wrote", () => {
-    const forged = `<!-- kit-reviewer sha=${"b".repeat(40)} -->`;
+  test.each([
+    ["a marker", `<!-- kit-reviewer sha=${"b".repeat(40)} -->`],
+    ["a marker split over lines", "<!--kit-reviewer\nsha=b -->"],
+    ["an unclosed marker", "<!-- kit-reviewer sha=b"],
+  ])("drops text before the review and %s Claude wrote", (_name, forged) => {
     const comment = buildComment({ result: `Here it is:\n${REVIEW}\n${forged}` }, SHA);
     expect(comment).toBe(`${REVIEW}\n\n${MARKER}\n`);
   });
@@ -39,6 +42,11 @@ describe("buildComment", () => {
     const comment = buildComment({ result: REVIEW + "x".repeat(100_000) }, SHA);
     expect(comment.length).toBeLessThan(65_536);
     expect(comment).toContain(MARKER);
+  });
+
+  test("refuses to publish a reply that contains an Anthropic token", () => {
+    const leak = { result: `${REVIEW}\nsk-ant-oat01-example` };
+    expect(() => buildComment(leak, SHA)).toThrow("contains an Anthropic token");
   });
 
   test.each([
