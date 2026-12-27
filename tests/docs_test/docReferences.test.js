@@ -63,3 +63,8 @@ describe.each(DOCS)("%s", (doc) => {
 test("CLAUDE.md imports AGENTS.md so the two cannot drift", () => {
     expect(read("CLAUDE.md").split("\n")[0]).toBe("@AGENTS.md");
 });
+
+test("every shared skill is linked where Claude Code looks for it", () => {
+    const resolve = (dir) => fs.readdirSync(path.join(ROOT, dir)).map((name) => fs.realpathSync(path.join(ROOT, dir, name)));
+    expect(resolve(".claude/skills")).toEqual(expect.arrayContaining(resolve(".agents/skills")));
+});

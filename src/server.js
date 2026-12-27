@@ -54,7 +54,14 @@ function start() {
     process.on("SIGINT", shutdown("SIGINT"));
     process.on("SIGTERM", shutdown("SIGTERM"));
 
-    app.listen(config.port, () => { logger.info(`Server is running on port ${config.port}`) });
+    const onListen = () => {
+        logger.info(`Server is running on port ${config.port}`, config.host ? { host: config.host } : undefined);
+    };
+    if (config.host) {
+        app.listen(config.port, config.host, onListen);
+    } else {
+        app.listen(config.port, onListen);
+    }
 }
 
 if (require.main === module) {

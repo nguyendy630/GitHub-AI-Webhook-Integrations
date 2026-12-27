@@ -16,11 +16,16 @@ describe("parseConfig", () => {
     it("applies defaults for optional variables", () => {
         expect(parseConfig(REQUIRED_ENV)).toMatchObject({
             port: 3000,
+            host: null,
             logLevel: "info",
             githubBotLogin: null,
             reviewModel: "gpt-5.4-nano",
             redis: { host: "localhost", port: 6379 },
         });
+    });
+
+    it("reads HOST as the bind address", () => {
+        expect(parseConfig({ ...REQUIRED_ENV, HOST: "127.0.0.1" }).host).toBe("127.0.0.1");
     });
 
     it("trims GH_BOT_LOGIN and reads REVIEW_MODEL", () => {

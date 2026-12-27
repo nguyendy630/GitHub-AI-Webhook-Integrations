@@ -91,6 +91,7 @@ function parseConfig(env) {
 
     return Object.freeze({
         port: Number(optional(env, "PORT") || 3000),
+        host: optional(env, "HOST"),
         logLevel: optional(env, "LOG_LEVEL") || "info",
         githubWebhookSecret: /** @type {string} */ (optional(env, REQUIRED.githubWebhookSecret)),
         githubToken: /** @type {string} */ (optional(env, REQUIRED.githubToken)),

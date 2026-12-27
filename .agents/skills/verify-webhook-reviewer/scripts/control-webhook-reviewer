@@ -1,0 +1,540 @@
+#!/usr/bin/env bash
+# Drive the GitHub AI webhook reviewer over HTTP for verification.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SKILL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SKILL_DIR/../../.." && pwd)"
+
+RUN_ID="${VERIFY_RUN_ID:-}"
+STATE_ROOT="${VERIFY_STATE_ROOT:-/tmp/verify-webhook-reviewer}"
+EVIDENCE_ROOT="${VERIFY_EVIDENCE_ROOT:-/tmp/verify-webhook-reviewer-evidence}"
+
+die() { echo "error: $*" >&2; exit 1; }
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing command: $1"
+}
+
+pick_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
+}
+
+state_dir() {
+  [[ -n "$RUN_ID" ]] || die "VERIFY_RUN_ID is required"
+  echo "$STATE_ROOT/$RUN_ID"
+}
+
+evidence_dir() {
+  [[ -n "$RUN_ID" ]] || die "VERIFY_RUN_ID is required"
+  echo "$EVIDENCE_ROOT/$RUN_ID"
+}
+
+load_state() {
+  local dir
+  dir="$(state_dir)"
+  [[ -f "$dir/state.env" ]] || die "no launch state for VERIFY_RUN_ID=$RUN_ID; run launch first"
+  # shellcheck disable=SC1091
+  source "$dir/state.env"
+}
+
+hmac_signature() {
+  local secret="$1"
+  local body="$2"
+  printf '%s' "$body" | openssl dgst -sha256 -hmac "$secret" | awk '{print "sha256="$NF}'
+}
+
+wait_for_health() {
+  local url="$1"
+  local i
+  for i in $(seq 1 50); do
+    if curl -sf "$url/health" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+stop_pid() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 0
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    sleep 0.2
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+}
+
+stop_run_processes() {
+  local dir="$1"
+  local redis_port=""
+  if [[ -f "$dir/state.env" ]]; then
+    # shellcheck disable=SC1091
+    source "$dir/state.env"
+    redis_port="${REDIS_PORT:-}"
+  elif [[ -f "$dir/redis.port" ]]; then
+    redis_port="$(cat "$dir/redis.port")"
+  fi
+
+  if [[ -f "$dir/server.pid" ]]; then
+    stop_pid "$(cat "$dir/server.pid")"
+  fi
+
+  if [[ -n "$redis_port" ]]; then
+    redis-cli -p "$redis_port" shutdown nosave >/dev/null 2>&1 || true
+  fi
+
+  if [[ -f "$dir/redis.pid" ]]; then
+    stop_pid "$(cat "$dir/redis.pid")"
+  fi
+}
+
+cmd_launch() {
+  need_cmd node
+  need_cmd curl
+  need_cmd openssl
+  need_cmd python3
+  need_cmd redis-server
+  need_cmd redis-cli
+  [[ -n "$RUN_ID" ]] || die "VERIFY_RUN_ID is required"
+
+  local dir evidence
+  dir="$(state_dir)"
+  evidence="$(evidence_dir)"
+  if [[ -f "$dir/state.env" ]]; then
+    die "VERIFY_RUN_ID=$RUN_ID is already launched; cleanup first or pick a new id"
+  fi
+  if [[ -d "$dir" ]]; then
+    stop_run_processes "$dir"
+    rm -rf "$dir"
+  fi
+
+  mkdir -p "$dir/redis" "$evidence" "$REPO_ROOT/logs"
+  local launch_ok=0
+  trap 'if [[ "$launch_ok" -eq 0 ]]; then stop_run_processes "$dir"; rm -rf "$dir"; fi' EXIT
+
+  if [[ ! -d "$REPO_ROOT/node_modules" ]]; then
+    (cd "$REPO_ROOT" && npm install)
+  fi
+
+  local redis_port app_port
+  redis_port="$(pick_port)"
+  app_port="$(pick_port)"
+
+  local webhook_secret="${GH_WEBHOOK:-}"
+  if [[ -z "$webhook_secret" ]]; then
+    webhook_secret="$(openssl rand -hex 32)"
+  fi
+
+  # Default to dummy credentials so a verification launch cannot spend ambient
+  # GitHub or OpenAI secrets. Live comment proof must opt in.
+  local gh_token="verify-dummy-token"
+  local openai_key="verify-dummy-key"
+  local used_dummy_github=1
+  local used_dummy_openai=1
+  if [[ "${VERIFY_USE_REAL_CREDENTIALS:-}" == "1" ]]; then
+    [[ -n "${GH_TOKEN:-}" ]] || die "VERIFY_USE_REAL_CREDENTIALS=1 requires GH_TOKEN"
+    [[ -n "${OPENAI_API_KEY:-}" ]] || die "VERIFY_USE_REAL_CREDENTIALS=1 requires OPENAI_API_KEY"
+    gh_token="$GH_TOKEN"
+    openai_key="$OPENAI_API_KEY"
+    used_dummy_github=0
+    used_dummy_openai=0
+  fi
+
+  echo "$redis_port" >"$dir/redis.port"
+
+  redis-server \
+    --port "$redis_port" \
+    --bind 127.0.0.1 \
+    --dir "$dir/redis" \
+    --dbfilename verify.rdb \
+    --daemonize yes \
+    --pidfile "$dir/redis.pid" \
+    --logfile "$dir/redis.log" \
+    --save ""
+
+  redis-cli -p "$redis_port" ping | grep -q PONG || die "redis did not become ready"
+
+  (
+    cd "$REPO_ROOT"
+    exec env \
+      PORT="$app_port" \
+      HOST="127.0.0.1" \
+      GH_TOKEN="$gh_token" \
+      OPENAI_API_KEY="$openai_key" \
+      GH_WEBHOOK="$webhook_secret" \
+      REDIS_URL="redis://127.0.0.1:$redis_port" \
+      LOG_LEVEL="${LOG_LEVEL:-info}" \
+      node src/server.js
+  ) >"$dir/server.log" 2>&1 &
+  local server_pid=$!
+  echo "$server_pid" >"$dir/server.pid"
+
+  if ! wait_for_health "http://127.0.0.1:$app_port"; then
+    echo "server log:" >&2
+    cat "$dir/server.log" >&2 || true
+    die "server did not become healthy on port $app_port"
+  fi
+
+  umask 077
+  cat >"$dir/state.env" <<EOF
+RUN_ID=$(printf '%q' "$RUN_ID")
+REPO_ROOT=$(printf '%q' "$REPO_ROOT")
+APP_PORT=$(printf '%q' "$app_port")
+REDIS_PORT=$(printf '%q' "$redis_port")
+BASE_URL=$(printf '%q' "http://127.0.0.1:$app_port")
+GH_WEBHOOK=$(printf '%q' "$webhook_secret")
+SERVER_PID=$(printf '%q' "$server_pid")
+REDIS_PID_FILE=$(printf '%q' "$dir/redis.pid")
+SERVER_LOG=$(printf '%q' "$dir/server.log")
+EVIDENCE_DIR=$(printf '%q' "$evidence")
+USED_DUMMY_GITHUB=$used_dummy_github
+USED_DUMMY_OPENAI=$used_dummy_openai
+EOF
+
+  launch_ok=1
+  trap - EXIT
+  echo "launched run=$RUN_ID url=http://127.0.0.1:$app_port redis=127.0.0.1:$redis_port evidence=$evidence"
+}
+
+cmd_doctor() {
+  load_state
+  need_cmd curl
+  need_cmd redis-cli
+
+  local server_pid redis_pid
+  server_pid="$(cat "$(state_dir)/server.pid")"
+  redis_pid="$(cat "$REDIS_PID_FILE")"
+
+  kill -0 "$server_pid" 2>/dev/null || die "server pid $server_pid is not running"
+  kill -0 "$redis_pid" 2>/dev/null || die "redis pid $redis_pid is not running"
+
+  local health
+  health="$(curl -sf "$BASE_URL/health")" || die "GET $BASE_URL/health failed"
+  echo "$health" | grep -q '"status":"Healthy"' || die "health body was not Healthy: $health"
+
+  redis-cli -p "$REDIS_PORT" ping | grep -q PONG || die "redis ping failed"
+
+  python3 - "$APP_PORT" <<'PY' || die "app port is not bound to 127.0.0.1"
+import socket, sys
+port = int(sys.argv[1])
+sock = socket.socket()
+sock.settimeout(1)
+try:
+    sock.connect(("127.0.0.1", port))
+except OSError:
+    raise SystemExit(1)
+finally:
+    sock.close()
+PY
+
+  python3 - "$APP_PORT" <<'PY' || die "app port is reachable off loopback"
+import os, re, socket, subprocess, sys
+
+port = int(sys.argv[1])
+hex_port = f"{port:04X}"
+
+def is_loopback_addr(addr):
+    host = addr.strip().strip("[]")
+    if host in {"*", "0.0.0.0", "::", "::0"}:
+        return False
+    try:
+        packed = socket.inet_pton(socket.AF_INET, host)
+        return packed[0] == 127
+    except OSError:
+        pass
+    try:
+        packed = socket.inet_pton(socket.AF_INET6, host)
+    except OSError:
+        return False
+    if packed == b"\x00" * 15 + b"\x01":
+        return True
+    if packed.startswith(b"\x00" * 10 + b"\xff\xff"):
+        return packed[12] == 127
+    return False
+
+def split_hostport(value):
+    text = value.strip()
+    if text.startswith("["):
+        host, raw_port = text[1:].rsplit("]:", 1) if "]:" in text else text[1:].rsplit("].", 1)
+        return host, int(raw_port)
+    if text.count(":") >= 2:
+        host, raw_port = text.rsplit(":", 1)
+        return host, int(raw_port)
+    if ":" in text:
+        host, raw_port = text.rsplit(":", 1)
+        return host, int(raw_port)
+    host, raw_port = text.rsplit(".", 1)
+    return host, int(raw_port)
+
+def parse_linux_addr(ip_hex):
+    raw = bytes.fromhex(ip_hex)
+    if len(raw) == 4:
+        return socket.inet_ntoa(raw[::-1])
+    if len(raw) == 16:
+        words = [raw[i:i + 4][::-1] for i in range(0, 16, 4)]
+        return socket.inet_ntop(socket.AF_INET6, b"".join(words))
+    raise ValueError(ip_hex)
+
+def linux_listen_addrs():
+    paths = ("/proc/net/tcp", "/proc/net/tcp6")
+    if not os.path.exists(paths[0]):
+        return None
+    addrs = []
+    for path in paths:
+        try:
+            with open(path) as fh:
+                next(fh)
+                for line in fh:
+                    parts = line.split()
+                    local, state = parts[1], parts[3]
+                    ip_hex, port_hex = local.split(":")
+                    if port_hex.upper() != hex_port or state != "0A":
+                        continue
+                    addrs.append(parse_linux_addr(ip_hex))
+        except OSError:
+            if path == paths[0]:
+                return None
+    return addrs
+
+def command_listen_addrs(argv, matcher):
+    try:
+        proc = subprocess.run(argv, check=False, capture_output=True, text=True)
+    except OSError:
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    addrs = []
+    for line in proc.stdout.splitlines():
+        match = matcher(line)
+        if match is None:
+            continue
+        host, listen_port = match
+        if listen_port == port:
+            addrs.append(host)
+    return addrs
+
+def lsof_listen_addrs():
+    def matcher(line):
+        found = re.search(r"TCP\s+(\S+)\s+\(LISTEN\)", line)
+        if not found:
+            return None
+        try:
+            return split_hostport(found.group(1))
+        except ValueError:
+            return None
+    return command_listen_addrs(
+        ["lsof", "-nP", "-a", f"-iTCP:{port}", "-sTCP:LISTEN"],
+        matcher,
+    )
+
+def netstat_listen_addrs():
+    def matcher(line):
+        parts = line.split()
+        if len(parts) < 4 or parts[-1] != "LISTEN":
+            return None
+        if not parts[0].startswith("tcp"):
+            return None
+        try:
+            return split_hostport(parts[3])
+        except ValueError:
+            return None
+    addrs = command_listen_addrs(["netstat", "-an"], matcher)
+    if addrs is None:
+        addrs = command_listen_addrs(["netstat", "-an", "-p", "tcp"], matcher)
+    return addrs
+
+def local_non_loopback_addrs():
+    found = set()
+    probes = (
+        (socket.AF_INET, ("1.1.1.1", 80)),
+        (socket.AF_INET6, ("2001:4860:4860::8888", 80)),
+    )
+    for family, dest in probes:
+        sock = None
+        try:
+            sock = socket.socket(family, socket.SOCK_DGRAM)
+            sock.connect(dest)
+            found.add(sock.getsockname()[0])
+        except OSError:
+            pass
+        finally:
+            if sock is not None:
+                sock.close()
+    hostname = socket.gethostname()
+    try:
+        for family, _, _, _, sockaddr in socket.getaddrinfo(hostname, None):
+            if family in (socket.AF_INET, socket.AF_INET6):
+                found.add(sockaddr[0])
+    except OSError:
+        pass
+    return sorted(addr for addr in found if not is_loopback_addr(addr.split("%")[0]))
+
+def reachable(addr):
+    family = socket.AF_INET6 if ":" in addr else socket.AF_INET
+    sock = None
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.settimeout(0.3)
+        sock.connect((addr, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        if sock is not None:
+            sock.close()
+
+addrs = linux_listen_addrs()
+if addrs is None:
+    addrs = lsof_listen_addrs()
+if addrs is None:
+    addrs = netstat_listen_addrs()
+if addrs is None or not addrs or any(not is_loopback_addr(addr) for addr in addrs):
+    raise SystemExit(1)
+
+for addr in local_non_loopback_addrs():
+    if reachable(addr):
+        raise SystemExit(1)
+PY
+
+  echo "doctor ok run=$RUN_ID url=$BASE_URL pid=$server_pid redis=$REDIS_PORT dummy_github=$USED_DUMMY_GITHUB dummy_openai=$USED_DUMMY_OPENAI"
+}
+
+save_exchange() {
+  local name="$1"
+  local outfile
+  outfile="$(evidence_dir)/$name"
+  mkdir -p "$(evidence_dir)"
+  cat >"$outfile"
+  echo "$outfile"
+}
+
+cmd_http() {
+  load_state
+  local method="${1:-}"
+  local path="${2:-}"
+  shift 2 || true
+  [[ -n "$method" && -n "$path" ]] || die "usage: http METHOD PATH [--body JSON] [--event NAME] [--sign] [--omit-signature] [--bad-signature] [--delivery ID] [--evidence NAME]"
+
+  local body="" event="" delivery="verify-$RUN_ID" sign=0 omit=0 bad=0 evidence_name=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --body) body="$2"; shift 2 ;;
+      --event) event="$2"; shift 2 ;;
+      --delivery) delivery="$2"; shift 2 ;;
+      --sign) sign=1; shift ;;
+      --omit-signature) omit=1; shift ;;
+      --bad-signature) bad=1; shift ;;
+      --evidence) evidence_name="$2"; shift 2 ;;
+      *) die "unknown http flag: $1" ;;
+    esac
+  done
+
+  local url="$BASE_URL$path"
+  local tmp
+  tmp="$(mktemp)"
+  local curl_args=(-sS -D "$tmp.headers" -o "$tmp.body" -X "$method" "$url")
+  if [[ "$method" == "POST" ]]; then
+    curl_args+=(-H "Content-Type: application/json" -H "X-GitHub-Delivery: $delivery")
+    [[ -n "$event" ]] && curl_args+=(-H "X-GitHub-Event: $event")
+    if [[ "$omit" -eq 0 ]]; then
+      if [[ "$bad" -eq 1 ]]; then
+        curl_args+=(-H "X-Hub-Signature-256: sha256=deadbeef")
+      elif [[ "$sign" -eq 1 ]]; then
+        curl_args+=(-H "X-Hub-Signature-256: $(hmac_signature "$GH_WEBHOOK" "$body")")
+      fi
+    fi
+    curl_args+=(--data "$body")
+  fi
+
+  local status
+  set +e
+  curl "${curl_args[@]}"
+  local curl_rc=$?
+  set -e
+  status="$(awk 'NR==1 {print $2}' "$tmp.headers")"
+
+  {
+    echo "METHOD $method"
+    echo "URL $url"
+    echo "EVENT ${event:-}"
+    echo "DELIVERY $delivery"
+    echo "STATUS $status"
+    echo "----- response headers -----"
+    cat "$tmp.headers"
+    echo "----- response body -----"
+    cat "$tmp.body"
+    echo
+  } >"$tmp.exchange"
+
+  if [[ -n "$evidence_name" ]]; then
+    save_exchange "$evidence_name" <"$tmp.exchange" >/dev/null
+  fi
+
+  cat "$tmp.exchange"
+  rm -f "$tmp" "$tmp.headers" "$tmp.body" "$tmp.exchange"
+  [[ "$curl_rc" -eq 0 ]] || exit "$curl_rc"
+}
+
+cmd_logs() {
+  load_state
+  cat "$SERVER_LOG"
+}
+
+cmd_redis_keys() {
+  load_state
+  redis-cli -p "$REDIS_PORT" keys '*'
+}
+
+cmd_cleanup() {
+  [[ -n "$RUN_ID" ]] || die "VERIFY_RUN_ID is required"
+  local dir
+  dir="$(state_dir)"
+  if [[ ! -d "$dir" ]]; then
+    echo "cleanup: no state for run=$RUN_ID"
+    return 0
+  fi
+
+  stop_run_processes "$dir"
+  rm -rf "$dir"
+  echo "cleanup done run=$RUN_ID evidence_kept=$(evidence_dir)"
+}
+
+usage() {
+  cat <<'EOF'
+control-webhook-reviewer <command>
+
+Environment:
+  VERIFY_RUN_ID                 required unique id for this run
+  VERIFY_STATE_ROOT             default /tmp/verify-webhook-reviewer
+  VERIFY_EVIDENCE_ROOT          default /tmp/verify-webhook-reviewer-evidence
+  VERIFY_USE_REAL_CREDENTIALS   set to 1 to pass ambient GH_TOKEN and OPENAI_API_KEY
+  GH_WEBHOOK                    optional; launch generates a random secret when unset
+
+Commands:
+  launch
+  doctor
+  http METHOD PATH [flags]
+  logs
+  redis-keys
+  cleanup
+EOF
+}
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+    launch) cmd_launch "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    http) cmd_http "$@" ;;
+    logs) cmd_logs "$@" ;;
+    redis-keys) cmd_redis_keys "$@" ;;
+    cleanup) cmd_cleanup "$@" ;;
+    ""|-h|--help) usage ;;
+    *) usage; die "unknown command: $cmd" ;;
+  esac
+}
+
+main "$@"
