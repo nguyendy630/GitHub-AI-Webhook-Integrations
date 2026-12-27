@@ -327,12 +327,15 @@ async function processReview(job) {
             }
         }
 
+        await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));
+        logger.info("PR comment posted successfully", { jobId: job.id, pr: prNumber, repo });
+
         const inlineComments = formatInlineComments(reviews);
         if (inlineComments.length > 0) {
             try {
                 await services.ensureInlineReview(owner, repo, prNumber, reviewedHeadSha, inlineComments);
             } catch (error) {
-                logger.error("Inline review failed; posting only the summary comment", {
+                logger.error("Inline review failed; the findings are only in the summary comment", {
                     jobId: job.id,
                     pr: prNumber,
                     repo,
@@ -340,9 +343,6 @@ async function processReview(job) {
                 });
             }
         }
-
-        await services.postPRComment(owner, repo, prNumber, limitCommentLength(commentBody));
-        logger.info("PR comment posted successfully", { jobId: job.id, pr: prNumber, repo });
     });
 }
 

@@ -330,7 +330,7 @@ describe("review pipeline (webhook -> queue -> worker -> GitHub)", () => {
             expect(botReviewComments(github.state)[0].body).not.toContain("src/clean.js");
         });
 
-        it("creates the review before the summary, so a retry in between still has the lines", async () => {
+        it("creates the review after the summary is posted", async () => {
             aiReplies({ severity: "medium", summary: "Off-by-one risk", suggestions: [LINED] });
             const createReview = github.octokit.pulls.createReview.getMockImplementation();
             let summariesAtReview;
@@ -341,11 +341,11 @@ describe("review pipeline (webhook -> queue -> worker -> GitHub)", () => {
 
             await runJob((await deliver("pull_request", pullRequestEvent("opened")))[0]);
 
-            expect(summariesAtReview).toBe(0);
-            expect(botReviewComments(github.state)).toHaveLength(1);
+            expect(summariesAtReview).toBe(1);
+            expect(github.state.reviews).toHaveLength(1);
         });
 
-        it("a retry after the summary post failed keeps the one review and posts the summary", async () => {
+        it("a retry with different findings after the summary post failed puts only those in the summary and the review", async () => {
             aiReplies({ severity: "medium", summary: "Off-by-one risk", suggestions: [LINED] });
             const [job] = await deliver("pull_request", pullRequestEvent("opened"));
             const createComment = github.octokit.issues.createComment;
@@ -353,10 +353,14 @@ describe("review pipeline (webhook -> queue -> worker -> GitHub)", () => {
             await expect(runJob(job)).rejects.toThrow("GitHub unavailable");
 
             github.octokit.issues.createComment = createComment;
+            aiReplies({ severity: "low", summary: "Style", suggestions: [{ text: "Use const", blocking: false, line: 1 }] });
             await runJob({ ...job, attemptsMade: 1 });
 
-            expect(github.state.reviews).toHaveLength(1);
-            expect(botReviewComments(github.state)).toHaveLength(1);
+            expect(github.state.reviews.map(r => r.comments.map(c => c.body))).toEqual([["📝 Nit: Use const"]]);
+            const summaries = botReviewComments(github.state);
+            expect(summaries).toHaveLength(1);
+            expect(summaries[0].body).toContain("📝 Nit: Use const");
+            expect(summaries[0].body).not.toContain("Start at 0");
         });
 
         it("the same job run twice concurrently creates one review", async () => {
