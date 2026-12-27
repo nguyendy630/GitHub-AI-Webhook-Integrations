@@ -42,6 +42,18 @@ describe("parseRedisUrl", () => {
         });
     });
 
+    it.each([
+        ["redis://example.com/15", 15],
+        ["redis://example.com/0", 0],
+        ["rediss://user:pass@example.com:6380/2", 2],
+    ])("reads the database number from %s", (value, db) => {
+        expect(parseRedisUrl(value)).toMatchObject({ db });
+    });
+
+    it("leaves the database unset when the path is a bare slash", () => {
+        expect(parseRedisUrl("redis://example.com/")).toEqual({ host: "example.com", port: 6379 });
+    });
+
     it("decodes URL-encoded credentials for ioredis", () => {
         expect(parseRedisUrl("redis://user%40name:p%40ss%2Fword@example.com")).toMatchObject({
             username: "user@name",
@@ -63,6 +75,10 @@ describe("parseRedisUrl", () => {
         "redis://example.com:-1",
         "redis://example.com:0",
         "redis://example.com:65536",
+        "redis://example.com/abc",
+        "redis://example.com/-1",
+        "redis://example.com/1.5",
+        "redis://example.com/1/2",
     ])("rejects invalid URL %s", (value) => {
         expect(() => parseRedisUrl(value)).toThrow("Invalid REDIS_URL");
     });

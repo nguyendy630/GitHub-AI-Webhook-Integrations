@@ -22,7 +22,7 @@ function decodeOrRaw(value) {
 /**
  * Parses a Redis URL into ioredis connection options.
  * @param {string|URL} value
- * @returns {{host: string, port: number, tls?: object, username?: string, password?: string}}
+ * @returns {{host: string, port: number, db?: number, tls?: object, username?: string, password?: string}}
  */
 function parseRedisUrl(value) {
     let url;
@@ -57,9 +57,16 @@ function parseRedisUrl(value) {
         port = url.protocol === "rediss:" ? 6380 : 6379;
     }
 
+    const database = url.pathname.replace(/^\//, "");
+
+    if (database !== "" && !/^\d+$/.test(database)) {
+        throw new Error("Invalid REDIS_URL: Database must be a non-negative integer.");
+    }
+
     return {
         host: url.hostname,
         port,
+        ...(database !== "" && { db: Number(database) }),
         ...(url.protocol === "rediss:" && { tls: {} }),
         ...(url.username !== "" && { username: decodeOrRaw(url.username) }),
         ...(url.password !== "" && { password: decodeOrRaw(url.password) }),
