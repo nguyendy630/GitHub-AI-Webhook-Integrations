@@ -25,14 +25,13 @@ Harm: a reviewer reads an AI comment for the previous commit, or a newer "no iss
   - `FetchHead` → first `services.getPullRequest`, save `reviewedHeadSha`
   - `FinishReview` → `getPRFiles`, `shouldReviewFile`, `analyzeDiff`, `reviewCode`, `formatReviewsAsMarkdown`
   - `RecheckHead` → second `services.getPullRequest`; skip when `latestPullRequest.headSha !== reviewedHeadSha`
-  - `CreateInlineReview` → `services.ensureInlineReview`, when there is at least one inline comment. A failure is logged and the job goes on to `PostComment`
   - `PostComment` → `services.postPRComment`
   - `PushHead` → the PR head moves from `sha-old` to `sha-new`
   - `withPrReviewLock` → only one worker may run a given PR from the first fetch through post or skip
 - Worker count: 2, matching `concurrency: 2` on the BullMQ worker
 - One head move
 
-Sync commit: `d3fadf41b5246934f6020f1d6aa6476fa3e6aaaa`
+Sync commit: `c459599041b7af3231eeb368da8284f0c23a93d2`
 
 Move that commit forward only after you confirm this model still describes `processReview` at the new commit.
 
@@ -40,9 +39,9 @@ Move that commit forward only after you confirm this model still describes `proc
 
 - SHA values are abstracted to two ranks: old then new. More than one push is out of scope.
 - GitHub, Redis, and OpenAI are not modeled. `getPullRequest` is assumed to return the head at the moment of that call.
-- `CreateInlineReview` is one step and always runs. A job without inline comments passes through it with no effect. The invariants cover only the summary comment, so an inline review created after a push is not reported. GitHub ties that review to the reviewed commit.
 - `postPRComment` is one step. The in-process comment lock in `src/services/services.js` is not modeled.
 - After the head recheck, `processReview` may call `findExistingReviewComment` and, if that comment changed, `getPullRequest` again before posting. Those calls are not separate model steps. When the existing comment is unchanged, a push after the recheck can still be posted. The replay uses that case.
+- `services.ensureInlineReview` runs after `services.postPRComment` and is not modeled. Its `commit_id` ties the inline review to the reviewed commit. The model releases the lock at `PostComment`, but the code holds it until the inline review ends, so the model only allows more interleavings than the code.
 - Jobs always have valid `owner`, `repo`, and `prNumber`.
 - `withPrReviewLock` stores locks in a process-local `Map`. Two worker processes, or two serverless instances, are not serialized. `NoOlderOverwrite` holds only inside one process.
 - A pass covers this model and these bounds, not the whole webhook server.
@@ -57,10 +56,9 @@ The current code **fails** `PostOnlyCurrentHead`. Inside one process, `NoOlderOv
 2. Worker 1 finishes the review.
 3. Worker 1 rechecks and still sees `sha-old`.
 4. The PR head moves to `sha-new`.
-5. Worker 1 creates the inline review for `sha-old`, or skips it when it has no inline comments.
-6. Worker 1 posts the `sha-old` review.
+5. Worker 1 posts the `sha-old` review.
 
-The push can also land between steps 5 and 6. The recheck and the post are separate steps. A push between them is invisible to `processReview`.
+The recheck and the post are separate steps. A push between them is invisible to `processReview`.
 
 **NoOlderOverwrite.** Inside one process, the lock makes the older overlapping path impossible: Worker 2 cannot fetch until Worker 1 posts or skips. Replay should print `REPLAY_SERIALIZED`. A second process can still run the same PR at the same time.
 
@@ -83,7 +81,7 @@ These findings were confirmed at the sync commit above. Unit test `does not over
 .agents/skills/verify-stale-review/scripts/check-code-sync.sh
 ```
 
-`SYNC_OK` means `processReview` still does the first `getPullRequest`, a second `getPullRequest` into `latestPullRequest`, skips with a return when `headSha` differs, creates the inline review, then posts. The check expands helpers at the call sites `processReview` actually uses, so a sequence left in comments or an unused function does not count, and helper order follows the calls. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
+`SYNC_OK` means `processReview` still does the first `getPullRequest`, a second `getPullRequest` into `latestPullRequest`, skips with a return when `headSha` differs, then posts. The check expands helpers at the call sites `processReview` actually uses, so a sequence left in comments or an unused function does not count, and helper order follows the calls. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
 
 3. Run the model check:
 
