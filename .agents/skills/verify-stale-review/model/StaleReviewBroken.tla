@@ -18,7 +18,7 @@ VARIABLES
 
 vars == <<head, pc, seen, comment, postedHead, recheckedHead, pushed, lock>>
 
-Pcs == {"idle", "fetched", "reviewed", "checked", "posted", "skipped"}
+Pcs == {"idle", "fetched", "reviewed", "checked", "inlined", "posted", "skipped"}
 
 Init ==
     /\ head = 1
@@ -56,8 +56,13 @@ RecheckHead(w) ==
     /\ pc' = [pc EXCEPT ![w] = "checked"]
     /\ UNCHANGED <<head, seen, comment, postedHead, pushed, lock>>
 
-PostComment(w) ==
+CreateInlineReview(w) ==
     /\ pc[w] = "checked"
+    /\ pc' = [pc EXCEPT ![w] = "inlined"]
+    /\ UNCHANGED <<head, seen, comment, postedHead, recheckedHead, pushed, lock>>
+
+PostComment(w) ==
+    /\ pc[w] = "inlined"
     /\ comment' = seen[w]
     /\ postedHead' = [postedHead EXCEPT ![w] = head]
     /\ pc' = [pc EXCEPT ![w] = "posted"]
@@ -71,7 +76,8 @@ Done ==
 Next ==
     \/ PushHead
     \/ \E w \in Workers:
-         FetchHead(w) \/ FinishReview(w) \/ RecheckHead(w) \/ PostComment(w)
+         FetchHead(w) \/ FinishReview(w) \/ RecheckHead(w)
+           \/ CreateInlineReview(w) \/ PostComment(w)
     \/ Done
 
 Spec == Init /\ [][Next]_vars

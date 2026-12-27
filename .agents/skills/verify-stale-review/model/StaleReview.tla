@@ -6,6 +6,7 @@
      FetchHead  -> getPullRequest, remember reviewedHeadSha
      FinishReview -> getPRFiles / review / format
      RecheckHead -> getPullRequest again; skip if head moved
+     CreateInlineReview -> ensureInlineReview; does nothing without inline comments
      PostComment -> postPRComment
    PushHead may happen between any of those steps.
    withPrReviewLock lets only one worker run a given PR at a time.
@@ -26,7 +27,7 @@ VARIABLES
 
 vars == <<head, pc, seen, comment, postedHead, recheckedHead, pushed, lock>>
 
-Pcs == {"idle", "fetched", "reviewed", "checked", "posted", "skipped"}
+Pcs == {"idle", "fetched", "reviewed", "checked", "inlined", "posted", "skipped"}
 
 Init ==
     /\ head = 1
@@ -68,8 +69,13 @@ RecheckHead(w) ==
               /\ lock' = 0
     /\ UNCHANGED <<head, seen, comment, postedHead, pushed>>
 
-PostComment(w) ==
+CreateInlineReview(w) ==
     /\ pc[w] = "checked"
+    /\ pc' = [pc EXCEPT ![w] = "inlined"]
+    /\ UNCHANGED <<head, seen, comment, postedHead, recheckedHead, pushed, lock>>
+
+PostComment(w) ==
+    /\ pc[w] = "inlined"
     /\ comment' = seen[w]
     /\ postedHead' = [postedHead EXCEPT ![w] = head]
     /\ pc' = [pc EXCEPT ![w] = "posted"]
@@ -83,7 +89,8 @@ Done ==
 Next ==
     \/ PushHead
     \/ \E w \in Workers:
-         FetchHead(w) \/ FinishReview(w) \/ RecheckHead(w) \/ PostComment(w)
+         FetchHead(w) \/ FinishReview(w) \/ RecheckHead(w)
+           \/ CreateInlineReview(w) \/ PostComment(w)
     \/ Done
 
 Spec == Init /\ [][Next]_vars

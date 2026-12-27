@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Confirm processReview still fetches the PR head, rechecks it, then posts.
+# Confirm processReview still fetches the PR head, rechecks it, creates the inline review, then posts.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -105,6 +105,7 @@ needles = [
     ("recheck-fetch", "const latestPullRequest = await services.getPullRequest"),
     ("recheck-compare", "latestPullRequest.headSha !== reviewedHeadSha"),
     ("recheck-skip", "Skipping stale review comment"),
+    ("inline-review", "await services.ensureInlineReview"),
     ("post", "await services.postPRComment"),
 ]
 missing = [name for name, needle in needles if needle not in body]
@@ -113,6 +114,7 @@ recheck_fetch_at = body.find("const latestPullRequest = await services.getPullRe
 recheck_at = body.find("latestPullRequest.headSha !== reviewedHeadSha")
 skip_at = body.find("Skipping stale review comment")
 return_at = body.find("return;", skip_at) if skip_at != -1 else -1
+inline_at = body.find("await services.ensureInlineReview")
 post_at = body.find("await services.postPRComment")
 pull_fetches = body.count("services.getPullRequest")
 order_ok = (
@@ -121,8 +123,9 @@ order_ok = (
     and recheck_at != -1
     and skip_at != -1
     and return_at != -1
+    and inline_at != -1
     and post_at != -1
-    and fetch_at < recheck_fetch_at < recheck_at < skip_at < return_at < post_at
+    and fetch_at < recheck_fetch_at < recheck_at < skip_at < return_at < inline_at < post_at
     and pull_fetches >= 2
 )
 if missing or not order_ok:
@@ -130,7 +133,7 @@ if missing or not order_ok:
     if missing:
         print("missing:", ", ".join(missing))
     if not order_ok:
-        print("order: expected first getPullRequest, second getPullRequest, headSha compare, skip return, then postPRComment")
+        print("order: expected first getPullRequest, second getPullRequest, headSha compare, skip return, ensureInlineReview, then postPRComment")
     sys.exit(1)
-print("SYNC_OK: processReview fetches head, rechecks with a fresh getPullRequest, skips on mismatch, then posts")
+print("SYNC_OK: processReview fetches head, rechecks with a fresh getPullRequest, skips on mismatch, creates the inline review, then posts")
 PY

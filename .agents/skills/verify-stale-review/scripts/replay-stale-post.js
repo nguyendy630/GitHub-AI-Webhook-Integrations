@@ -28,6 +28,7 @@ Module._load = function patchedLoad(request) {
                 posts.push({ body, headAtPost: currentHead });
             },
             findExistingReviewComment: async () => null,
+            ensureInlineReview: async () => {},
         };
     }
     if (request === "../services/diffParser" || request.endsWith("/services/diffParser")) {
@@ -45,6 +46,7 @@ Module._load = function patchedLoad(request) {
                 const sha = reviews[0] && reviews[0].reviewedHead ? reviews[0].reviewedHead : currentHead;
                 return `review for ${sha}`;
             },
+            formatInlineComments: () => [{ path: "good.js", line: 1, body: "finding" }],
             parsePreviousFindings: () => ({}),
             parseReviewedHeadSha: () => null,
             withReviewedHeadSha: (body) => body,
