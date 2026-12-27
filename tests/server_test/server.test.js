@@ -138,18 +138,16 @@ describe("GET /stats", () => {
 });
 
 describe("error handler", () => {
-    afterEach(() => jest.restoreAllMocks());
-
     it("answers an error thrown in a route with one 500 that hides the error detail", async () => {
-        // No route throws by design, so break the clock that /health reads.
-        jest.spyOn(Date.prototype, "toISOString").mockImplementationOnce(() => {
+        // No route throws by design, so fail the log call that a missing signature triggers.
+        logger.warn.mockImplementationOnce(() => {
             throw new Error("internal detail");
         });
 
-        const res = await fetch(`${baseUrl}/health`);
+        const res = await postWebhook("{}", { "x-hub-signature-256": null });
 
         expect(res.status).toBe(500);
-        expect(await res.json()).toEqual({ message: "Someting Went Wrong!" });
+        expect(await res.json()).toEqual({ message: "Something Went Wrong!" });
         expect(logger.error).toHaveBeenCalledTimes(1);
         expect(logger.error).toHaveBeenCalledWith("Unhandled error", { error: "internal detail" });
     });
