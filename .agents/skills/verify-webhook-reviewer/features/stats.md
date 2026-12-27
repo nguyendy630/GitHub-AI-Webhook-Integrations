@@ -18,7 +18,7 @@ Preconditions:
 - The server is launched for this `VERIFY_RUN_ID`.
 - `control-webhook-reviewer doctor` reports `doctor ok`.
 
-- **Request stats.** Call the stats route. Run `.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http GET /stats --evidence stats.txt`. Status is `200`. The body is `{"message":"Stats Endpoint not implemented yet!"}`.
+- **Request stats.** Call the stats route. Run `.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http GET /stats --evidence stats.txt`. Status is `200`. The body is `{"message":"Stats Endpoint not implemented yet!"}`.
 - **Proof.** Keep `/tmp/verify-webhook-reviewer-evidence/$VERIFY_RUN_ID/stats.txt`. The artifact shows `GET`, `/stats`, status `200`, and the stub message.
 
 ## Gotchas

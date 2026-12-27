@@ -15,7 +15,7 @@ From the repo root:
 
 ```bash
 export VERIFY_RUN_ID="run-$(date +%s)-$RANDOM"
-.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer launch
+.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer launch
 ```
 
 Launch starts a private Redis on a free local port and `node src/server.js` on another free port, both bound to `127.0.0.1`. It waits until `GET /health` returns JSON with `"status":"Healthy"`. Ready means that health response, not merely that Node started.
@@ -37,7 +37,7 @@ Teardown is Cleanup below.
 ## Doctor
 
 ```bash
-.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer doctor
+.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer doctor
 ```
 
 Doctor is read-only. It checks that this run's server PID and Redis PID are alive, `GET /health` is Healthy, Redis answers `PONG`, and the HTTP port is bound only to loopback. It reads listen addresses from `/proc`, `lsof`, or `netstat`, then probes local non-loopback addresses. If it cannot confirm a loopback-only bind, doctor fails. Run doctor first whenever a drive looks wrong. If doctor reports dummy GitHub or OpenAI credentials, do not claim a live PR comment was posted.
@@ -48,28 +48,28 @@ Put the helper on PATH or invoke it by repo-relative path. Every command needs t
 
 ```bash
 # Health
-.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http GET /health --evidence health.txt
+.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http GET /health --evidence health.txt
 
 # Stats
-.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http GET /stats --evidence stats.txt
+.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http GET /stats --evidence stats.txt
 
 # Signed ping, the GitHub user path
-.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http POST /api/webhooks \
+.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http POST /api/webhooks \
   --event ping \
   --sign \
   --body '{"zen":"Keep it logically awesome."}' \
   --evidence ping.txt
 
 # Missing signature
-.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http POST /api/webhooks \
+.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http POST /api/webhooks \
   --event ping \
   --omit-signature \
   --body '{"zen":"Keep it logically awesome."}' \
   --evidence missing-signature.txt
 
 # Logs and queue keys after a pull_request delivery
-.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer logs
-.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer redis-keys
+.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer logs
+.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer redis-keys
 ```
 
 `http` prints the method, URL, status, headers, and body. `--sign` computes `X-Hub-Signature-256` with HMAC-SHA256 over the exact `--body` bytes and this run's `GH_WEBHOOK`. `--event` sets `X-GitHub-Event`. Stable handles are the route paths `/health`, `/stats`, and `/api/webhooks`, plus those GitHub headers.
@@ -91,11 +91,11 @@ Proof standards:
 ## Cleanup
 
 ```bash
-.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer cleanup
+.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer cleanup
 ```
 
 Cleanup kills only the server PID and Redis PID recorded for this `VERIFY_RUN_ID`. It deletes `/tmp/verify-webhook-reviewer/$VERIFY_RUN_ID`. It never deletes `/tmp/verify-webhook-reviewer-evidence/$VERIFY_RUN_ID`. After cleanup, confirm the evidence files are still there. Never `pkill node` or `pkill redis-server`.
 
 ## Helpers
 
-`.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer` is executable. Commands: `launch`, `doctor`, `http`, `logs`, `redis-keys`, `cleanup`. `--help` prints the same list.
+`.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer` is executable. Commands: `launch`, `doctor`, `http`, `logs`, `redis-keys`, `cleanup`. `--help` prints the same list.

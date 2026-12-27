@@ -18,7 +18,7 @@ Preconditions:
 - The server is launched for this `VERIFY_RUN_ID`.
 - `control-webhook-reviewer doctor` reports `doctor ok`.
 
-- **Request health.** Call the health route. Run `.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http GET /health --evidence health.txt`. Status is `200`. The body contains `"status":"Healthy"` and `"message":"GitHub Webhooks endpoint is live"`.
+- **Request health.** Call the health route. Run `.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http GET /health --evidence health.txt`. Status is `200`. The body contains `"status":"Healthy"` and `"message":"GitHub Webhooks endpoint is live"`.
 - **Proof.** Keep `/tmp/verify-webhook-reviewer-evidence/$VERIFY_RUN_ID/health.txt`. The artifact shows `GET`, `/health`, status `200`, and the Healthy body.
 
 ## Gotchas

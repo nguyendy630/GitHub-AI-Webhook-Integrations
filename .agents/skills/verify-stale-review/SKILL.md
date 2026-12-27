@@ -64,7 +64,7 @@ The recheck and the post are separate steps. A push between them is invisible to
 Replay both paths on the real `processReview` with:
 
 ```bash
-node .cursor/skills/verify-stale-review/scripts/replay-stale-post.js
+node .agents/skills/verify-stale-review/scripts/replay-stale-post.js
 ```
 
 `REPLAY_SERIALIZED` is the expected current result: the first path still posts a stale review, and the second job does not start while the first is paused. That is a model-sync result, not a product pass. `BUG_REPRODUCED` means both paths happened, so the lock is gone and the model is stale. `REPLAY_FINDING` means `processReview` posted without the modeled recheck, or a serialized run still let the older review post last. `REPLAY_MISS` means the jobs were not serialized and the older-overwrite path did not reproduce. If the sync check already failed, treat `REPLAY_FINDING` or `REPLAY_MISS` as the scratch or code break. If the sync check passed and the first path does not reproduce, treat the model as wrong until the mismatch is explained.
@@ -77,31 +77,41 @@ These findings were confirmed at the sync commit above. Unit test `does not over
 2. Run the code sync check:
 
 ```bash
-.cursor/skills/verify-stale-review/scripts/check-code-sync.sh
+.agents/skills/verify-stale-review/scripts/check-code-sync.sh
 ```
 
 `SYNC_OK` means `processReview` still does the first `getPullRequest`, a second `getPullRequest` into `latestPullRequest`, skips with a return when `headSha` differs, then posts. The check expands helpers at the call sites `processReview` actually uses, so a sequence left in comments or an unused function does not count, and helper order follows the calls. `SYNC_FAIL` means the model is stale or the recheck was removed. If the recheck is gone, switch the model to `model/StaleReviewBroken.tla`, which lets `RecheckHead` always proceed to post. That broken model is also how this skill shows the check can fail.
 
-3. Copy the `.tla` and `.cfg` files into a new empty scratch directory outside the repo.
-4. Read every checker result with `/statechart`. Do not treat raw TLC output as the report.
-5. If `/statechart` cannot find TLC, install a Java 11+ runtime and set `TLA2TOOLS` to a `tla2tools.jar` (this repo last ran TLC 2.19 / TLA+ tools v1.7.4). Then rerun `/statechart`.
-6. Replay any counterexample with `replay-stale-post.js`.
+3. Run the model check:
 
-Expected current result: `/statechart` reports `PostOnlyCurrentHead` broken, with the path above. `NoOlderOverwrite`, `TypeOK`, `SkipWhenHeadMoved`, `CheckedOnlyWhenHeadMatched`, and `NoDeadlock` hold for the one-process model. On `StaleReviewBroken.tla`, `CheckedOnlyWhenHeadMatched` also breaks, because a moved head can still reach `checked`.
+```bash
+.agents/skills/verify-stale-review/scripts/check-model.sh
+```
+
+It needs Java 11 or later. Set `JAVA` if `java` is not on the `PATH`. The first run downloads TLC 1.7.4 to `~/.cache/tla2tools` and verifies its checksum. Set `TLA2TOOLS` to use a local `tla2tools.jar` instead.
+
+`MODEL_UNCHANGED` means every result matches the expected results below, including the known bug. `MODEL_CHANGED` means a result differs. Explain the difference before you update the script.
+
+4. Replay any counterexample with `replay-stale-post.js`.
+
+If your agent has the pstack `/statechart` skill, you can also use it to draw the model. Run it on a copy of the `.tla` and `.cfg` files outside the repo.
+
+Expected current result: `PostOnlyCurrentHead` is broken, with the path above. `NoOlderOverwrite`, `TypeOK`, `SkipWhenHeadMoved`, and `CheckedOnlyWhenHeadMatched` hold for the one-process model, and TLC finds no deadlock. On `StaleReviewBroken.tla`, `CheckedOnlyWhenHeadMatched` also breaks, because a moved head can still reach `checked`.
 
 ## When the code changes
 
 - If `processReview` adds another `await` between the recheck and `postPRComment`, add that step to the model.
 - If concurrency changes, change `Workers` in `model/StaleReview.cfg`.
 - If posting becomes conditional on the head SHA *inside* `postPRComment`, model that as part of `PostComment`.
-- After an intended fix, both invariants should hold, the replay script should stop reproducing the paths, and the sync commit should move forward.
+- After an intended fix, both invariants should hold, the replay script should stop reproducing the paths, `expected_broken` in `scripts/check-model.sh` should change to match, and the sync commit should move forward.
 - A modeling error looks like a path the real `processReview` cannot take. A real bug is a path the replay script reproduces.
 
 ## Helpers
 
 - `scripts/check-code-sync.sh` — confirms the covered function still matches the model.
+- `scripts/check-model.sh` — runs TLC on both models and compares each invariant with its expected result.
 - `scripts/replay-stale-post.js` — replays the two counterexamples against `processReview`.
 - `model/StaleReview.tla` and `model/StaleReview.cfg` — current code.
 - `model/StaleReviewBroken.tla` — same model with the head SHA comparison removed.
 
-Keep the map honest after later edits with `/maintain-formal-verification-skill`.
+After later edits, update the model, the expected results, and the sync commit together.

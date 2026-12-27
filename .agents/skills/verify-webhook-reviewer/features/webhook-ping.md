@@ -18,8 +18,8 @@ Preconditions:
 - The server is launched for this `VERIFY_RUN_ID`.
 - `control-webhook-reviewer doctor` reports `doctor ok`.
 
-- **Send signed ping.** POST the ping body with a valid signature. Run `.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http POST /api/webhooks --event ping --sign --delivery verify-ping-1 --body '{"zen":"Keep it logically awesome."}' --evidence ping.txt`. Status is `200`. The body is `{"message":"Webhook received","received":true}`.
-- **Confirm handling.** Read the server log. Run `.cursor/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer logs`. The log contains `Webhook verified` for event `ping` and `Ping event received from GitHub`.
+- **Send signed ping.** POST the ping body with a valid signature. Run `.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer http POST /api/webhooks --event ping --sign --delivery verify-ping-1 --body '{"zen":"Keep it logically awesome."}' --evidence ping.txt`. Status is `200`. The body is `{"message":"Webhook received","received":true}`.
+- **Confirm handling.** Read the server log. Run `.agents/skills/verify-webhook-reviewer/scripts/control-webhook-reviewer logs`. The log contains `Webhook verified` for event `ping` and `Ping event received from GitHub`.
 - **Proof.** Keep `ping.txt` and a copy of the matching log lines under `/tmp/verify-webhook-reviewer-evidence/$VERIFY_RUN_ID/`.
 
 ## Gotchas
