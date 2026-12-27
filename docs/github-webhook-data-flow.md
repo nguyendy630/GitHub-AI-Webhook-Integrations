@@ -12,8 +12,8 @@ This document follows one `pull_request` webhook from GitHub to the review comme
 6. The worker drops files without a patch, and files that `shouldReviewFile()` in `src/services/aiReviewer.js` rejects unless they have previous findings.
 7. For each remaining file, in parallel, `analyzeDiff()` in `src/services/diffParser.js` summarizes the patch, and `reviewCode()` in `src/services/aiReviewer.js` sends the file, the summary, and the file's previous findings to OpenAI. The model marks each previous finding fixed or still present, and can give a suggestion a line number. `parseReview()` removes a line number that is not an added or context line of the patch, and keeps the suggestion.
 8. `formatReviewsAsMarkdown()` in `src/utils/commentFormatter.js` renders the results, with fixed, still-open, and new findings on a re-review. A hidden payload at the top of the comment records the open findings and the reviewed head commit for the next review. Findings on a file that left the pull request count as fixed.
-9. `formatInlineComments()` in `src/utils/commentFormatter.js` turns each new suggestion that has a line number into an inline comment. If there is at least one, `ensureInlineReview()` in `src/services/services.js` creates one pull request review on the reviewed commit that holds all of them. Suggestions without a line, security flags, and still-open previous findings appear only in the summary comment. If the review cannot be created, the worker logs the error and continues.
-10. `postPRComment()` in `src/services/services.js` creates the summary comment, or updates the existing one. The summary comment lists every finding, including the ones placed inline.
+9. `postPRComment()` in `src/services/services.js` creates the summary comment, or updates the existing one. The summary comment lists every finding, including the ones that step 10 places inline.
+10. `formatInlineComments()` in `src/utils/commentFormatter.js` turns each new suggestion that has a line number into an inline comment. If there is at least one, `ensureInlineReview()` in `src/services/services.js` creates one pull request review on the reviewed commit that holds all of them. Suggestions without a line, security flags, and still-open previous findings appear only in the summary comment. If the review cannot be created, the worker logs the error and the job still completes.
 
 ## Why the work is split
 
@@ -25,8 +25,8 @@ Because a job can run more than once, each step is safe to repeat:
 - The worker checks the head commit again before it posts. If the pull request moved on during the review, the worker drops the stale review and comment.
 - The review comment carries a hidden marker. A later review updates that comment instead of adding a new one.
 - The inline review carries its own hidden marker. A retry that finds that review on the same commit does not create another one. GitHub cannot delete a submitted review, so there is no cleanup of duplicates.
-- The inline review is created before the summary comment. A retry reads the summary back as previous findings, which have no line numbers, so the other order could lose the inline comments.
-- Jobs for the same pull request run one at a time in a process. A job does not overwrite a review comment that changed while it ran, unless that comment was written for an older head commit.
+- The inline review is created only after the summary comment is posted. A retry can get different findings from the model, so an inline review from an attempt whose summary failed could contradict the later summary. The trade-off is that if a job stops between the two posts, the inline comments can be lost, because the retry reads the findings back from the summary without line numbers. The summary comment still has every finding.
+- Jobs for the same pull request run one at a time in a process. Jobs in two worker processes can each create an inline review for the same commit, so run one worker process. A job does not overwrite a review comment that changed while it ran, unless that comment was written for an older head commit.
 
 ## Configuration
 
