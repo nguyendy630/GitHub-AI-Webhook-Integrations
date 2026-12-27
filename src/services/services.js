@@ -3,8 +3,12 @@ const { config } = require("../config");
 const { getOctokit } = require("./octokitClient");
 
 /** @typedef {import("../types").GitHubComment} GitHubComment */
+/** @typedef {import("../types").GitHubReview} GitHubReview */
+/** @typedef {import("../types").InlineComment} InlineComment */
 
 const REVIEW_COMMENT_MARKER = "<!-- ai-code-review -->";
+const INLINE_REVIEW_MARKER = "<!-- ai-inline-review -->";
+const INLINE_REVIEW_BODY = `${INLINE_REVIEW_MARKER}\nAI review findings on specific lines. The summary comment lists every finding.`;
 const ITEMS_PER_PAGE = 100;
 const FILES_PER_PAGE = 100;
 
@@ -147,7 +151,6 @@ function withReviewMarker(commentBody) {
 }
 
 /**
- * Collects every item of a paginated GitHub list.
  * @template T
  * @param {(paging: {per_page: number, page: number}) => Promise<{data: T[]}>} listPage
  * @returns {Promise<T[]>}
@@ -280,8 +283,7 @@ function loginsMatch(comment, botLogin) {
 }
 
 /**
- * Returns true when this bot wrote the comment and it carries the marker.
- * @param {GitHubComment} comment
+ * @param {GitHubComment | GitHubReview} comment
  * @param {string} marker
  * @param {string|null} botLogin
  * @returns {boolean}
@@ -461,10 +463,63 @@ async function postPRComment(owner, repo, prNumber, commentBody) {
     });
 }
 
+/**
+ * Ensures this bot has one review with inline comments on a commit.
+ * GitHub cannot delete a submitted review, so an existing one is left as it is.
+ * Two processes that run this at the same time can each create one.
+ * @param {string} owner
+ * @param {string} repo
+ * @param {number} prNumber
+ * @param {string} commitSha
+ * @param {InlineComment[]} comments
+ * @returns {Promise<void>}
+ */
+async function ensureInlineReview(owner, repo, prNumber, commitSha, comments) {
+    const octokit = await getOctokit();
+    try {
+        /** @type {GitHubReview[]} */
+        const reviews = await listAllPages((paging) => (
+            octokit.pulls.listReviews({ owner, repo, pull_number: prNumber, ...paging })
+        ));
+        const botLogin = await getAuthenticatedLogin();
+        const existing = reviews.find((review) => (
+            review.commit_id === commitSha && isMarkedByBot(review, INLINE_REVIEW_MARKER, botLogin)
+        ));
+
+        if (existing) {
+            logger.info("Inline review already exists for this commit", {
+                owner,
+                repo,
+                prNumber,
+                commitSha,
+                reviewId: existing.id,
+            });
+            return;
+        }
+
+        logger.info("Creating inline review", { owner, repo, prNumber, commitSha, commentCount: comments.length });
+
+        const { data } = await octokit.pulls.createReview({
+            owner,
+            repo,
+            pull_number: prNumber,
+            commit_id: commitSha,
+            event: "COMMENT",
+            body: INLINE_REVIEW_BODY,
+            comments: comments.map(({ path, line, body }) => ({ path, line, side: "RIGHT", body })),
+        });
+        rememberAuthenticatedLogin(data);
+    } catch (error) {
+        logger.error("Error creating inline review", { error: error.message });
+        throw error;
+    }
+}
+
 module.exports = {
     getPullRequest,
     getPRFiles,
     getAuthenticatedLogin,
     findExistingReviewComment,
     postPRComment,
+    ensureInlineReview,
 };
