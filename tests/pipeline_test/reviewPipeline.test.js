@@ -413,5 +413,24 @@ describe("review pipeline (webhook -> queue -> worker -> GitHub)", () => {
             expect(github.state.reviews.map(r => r.commit_id)).toEqual(["sha-1"]);
             expect(botReviewComments(github.state)[0].body).toContain("**Still open:**");
         });
+
+        it("a new push where the model repeats a still-open finding as a new suggestion creates no second review", async () => {
+            aiReplies({ severity: "medium", summary: "Off-by-one risk", suggestions: [LINED] });
+            await runJob((await deliver("pull_request", pullRequestEvent("opened")))[0]);
+
+            github.state.headSha = "sha-2";
+            aiReplies({
+                severity: "medium",
+                summary: "Still off by one",
+                suggestions: [LINED],
+                previousFindings: [{ id: 1, status: "still_present" }],
+            });
+            await runJob((await deliver("pull_request", pullRequestEvent("synchronize", "sha-2")))[0]);
+
+            expect(github.state.reviews.map(r => r.commit_id)).toEqual(["sha-1"]);
+            const [summary] = botReviewComments(github.state);
+            expect(summary.body.match(/Start at 0/g)).toHaveLength(1);
+            expect(summary.body).toMatch(/\*\*Still open:\*\*\n.*Start at 0/);
+        });
     });
 });
