@@ -25,8 +25,8 @@ function buildRequest(pullRequest, diff) {
 
 /**
  * The fixer agent finds reviews by the marker on the last line, so only this
- * function may write one: every HTML comment in Claude's reply is removed. The
- * comment is public, so a reply holding an Anthropic token is never posted.
+ * function may write one: HTML comments in Claude's reply are removed, and any
+ * that removal pieces together is escaped. The comment is public, so a reply holding an Anthropic token is never posted.
  */
 function buildComment(claudeResult, headSha) {
   const reply = claudeResult.result ?? "";
@@ -37,7 +37,12 @@ function buildComment(claudeResult, headSha) {
   if (ANTHROPIC_TOKEN.test(reply)) {
     throw new Error("Claude's reply contains an Anthropic token");
   }
-  const review = reply.slice(start).replace(HTML_COMMENT, "").trim().slice(0, MAX_REVIEW_CHARS);
+  const review = reply
+    .slice(start)
+    .replace(HTML_COMMENT, "")
+    .replaceAll("<!--", "&lt;!--")
+    .trim()
+    .slice(0, MAX_REVIEW_CHARS);
   return `${review}\n\n<!-- kit-reviewer sha=${headSha} -->\n`;
 }
 

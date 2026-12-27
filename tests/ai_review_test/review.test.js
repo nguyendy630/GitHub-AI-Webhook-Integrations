@@ -38,6 +38,13 @@ describe("buildComment", () => {
     expect(comment).toBe(`${REVIEW}\n\n${MARKER}\n`);
   });
 
+  test("leaves no marker when removing one comment would form another", () => {
+    const nested = `<!<!-- -->-- kit-reviewer sha=${"b".repeat(40)} -->`;
+    const comment = buildComment({ result: `${REVIEW}\n${nested}` }, SHA);
+    expect(comment.match(/<!--/g)).toHaveLength(1);
+    expect(comment).toContain(MARKER);
+  });
+
   test("keeps a long review under GitHub's comment limit, marker included", () => {
     const comment = buildComment({ result: REVIEW + "x".repeat(100_000) }, SHA);
     expect(comment.length).toBeLessThan(65_536);

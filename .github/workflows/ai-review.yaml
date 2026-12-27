@@ -44,14 +44,18 @@ jobs:
         continue-on-error: true
         run: npm install --global @anthropic-ai/claude-code@2.1.352
 
+      - name: Prepare the request
+        id: request
+        continue-on-error: true
+        run: node .github/ai-review/review.js request "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/request.md"
+
       - name: Review
         id: review
-        if: steps.install.outcome == 'success'
+        if: steps.install.outcome == 'success' && steps.request.outcome == 'success'
         continue-on-error: true
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          node .github/ai-review/review.js request "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/request.md"
           claude -p --restricted --strict-mcp-config --tools Read,Glob,Grep \
             --permission-mode dontAsk --no-session-persistence \
             --model claude-sonnet-5-5 --max-budget-usd 2 --output-format json \
