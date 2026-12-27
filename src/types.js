@@ -16,6 +16,7 @@
  * @typedef {object} ReviewSuggestion
  * @property {string} text
  * @property {boolean} blocking
+ * @property {number} [line] New-side line number, always an added or context line of the file's patch.
  */
 
 /**

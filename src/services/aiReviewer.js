@@ -1,6 +1,7 @@
 const logger = require("../utils/logger");
 const { OpenAI } = require("openai");
 const { config } = require("../config");
+const { getCommentableLines } = require("./diffParser");
 const { buildReviewPrompt } = require("./reviewPrompt");
 
 /** @typedef {import("../types").AIReviewResult} AIReviewResult */
@@ -36,7 +37,7 @@ logger.info("AIReviewer initialized.", { model: config.reviewModel });
 /**
  * Reviews a file using OpenAI. Passing the file's previous findings asks the
  * model to mark each one fixed or still present.
- * @param {PRFile} file
+ * @param {PRFile & {patch: string}} file
  * @param {object} analysis
  * @param {PreviousFinding[]} [previousFindings]
  * @returns {Promise<AIReviewResult>}
@@ -55,7 +56,7 @@ async function reviewCode(file, analysis, previousFindings = []) {
             return fallbackReview(file.filename, previousFindings);
         }
 
-        return parseReview(response.output_text, file.filename, previousFindings);
+        return parseReview(response.output_text, file.filename, previousFindings, getCommentableLines(file.patch));
 
     } catch (error) {
         logger.error("Error during AI review", { error: error });
@@ -96,9 +97,10 @@ function fallbackReview(filename, previousFindings = []) {
  * rather than trusting the model's output as-is.
  * @param {*} suggestions
  * @param {string} filename
+ * @param {Set<number>} commentableLines
  * @returns {ReviewSuggestion[]}
  */
-function normalizeSuggestions(suggestions, filename) {
+function normalizeSuggestions(suggestions, filename, commentableLines) {
     if (!Array.isArray(suggestions)) return [];
 
     return suggestions.filter((s) => {
@@ -107,6 +109,12 @@ function normalizeSuggestions(suggestions, filename) {
             logger.warn("Dropping malformed suggestion from AI review", { filename, suggestion: s });
         }
         return valid;
+    }).map(({ line, ...suggestion }) => {
+        if (commentableLines.has(line)) return { ...suggestion, line };
+        if (line !== undefined && line !== null) {
+            logger.warn("Dropping invalid suggestion line from AI review", { filename, line });
+        }
+        return suggestion;
     });
 }
 
@@ -149,9 +157,10 @@ function resolvePreviousFindings(modelResults, previousFindings) {
  * @param {string} reviewText
  * @param {string} filename
  * @param {PreviousFinding[]} [previousFindings]
+ * @param {Set<number>} [commentableLines]
  * @returns {AIReviewResult}
  */
-function parseReview(reviewText, filename, previousFindings = []) {
+function parseReview(reviewText, filename, previousFindings = [], commentableLines = new Set()) {
     try {
         // Removing markdown fencing if it is present.
         const parsed = JSON.parse(reviewText.replace(/```json|```/g, "").trim());
@@ -169,7 +178,8 @@ function parseReview(reviewText, filename, previousFindings = []) {
         const previousTexts = new Set(previousFindings.map((finding) => normalizeFindingText(finding.text)));
         const isNew = (/** @type {string} */ text) => !previousTexts.has(normalizeFindingText(text));
 
-        const suggestions = normalizeSuggestions(review.suggestions, filename).filter((s) => isNew(s.text));
+        const suggestions = normalizeSuggestions(review.suggestions, filename, commentableLines)
+            .filter((s) => isNew(s.text));
         const securityFlags = Array.isArray(review.securityFlags)
             ? review.securityFlags.filter((flag) => typeof flag === "string" && flag.trim() && isNew(flag))
             : [];
