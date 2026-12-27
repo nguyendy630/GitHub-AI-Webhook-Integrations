@@ -7,18 +7,23 @@ const REVIEW = "**TL;DR:** Adds a check. Safe to merge.\n\n### Findings\nNo bloc
 describe("buildRequest", () => {
   const pullRequest = { number: 7, title: "Add a check", body: null };
 
-  test("gives Claude the title, description and diff", () => {
-    expect(buildRequest({ ...pullRequest, body: "Why" }, "+line")).toBe(
-      "Pull request #7: Add a check\n\nDescription:\nWhy\n\nDiff:\n+line",
+  test("gives Claude the title, description, baseline and diff", () => {
+    expect(buildRequest({ ...pullRequest, body: "Why" }, "+line", "PASS a\n")).toBe(
+      "Pull request #7: Add a check\n\nDescription:\nWhy\n\n" +
+        "End-to-end baseline on this head commit:\nPASS a\n\nDiff:\n+line",
     );
   });
 
   test("says so when there is no description", () => {
-    expect(buildRequest(pullRequest, "+line")).toContain("Description:\n(none)");
+    expect(buildRequest(pullRequest, "+line", "")).toContain("Description:\n(none)");
+  });
+
+  test("says so when the baseline did not run", () => {
+    expect(buildRequest(pullRequest, "+line", "")).toContain("on this head commit:\n(did not run)");
   });
 
   test("cuts a very long diff and says so", () => {
-    const request = buildRequest(pullRequest, "x".repeat(250_000));
+    const request = buildRequest(pullRequest, "x".repeat(250_000), "");
     expect(request.length).toBeLessThan(201_000);
     expect(request).toContain("The diff was cut short here");
   });

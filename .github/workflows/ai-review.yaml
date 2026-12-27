@@ -3,8 +3,10 @@
 # Advisory only. Pull requests from anyone else skip the job (grey), and a failed
 # review leaves a warning instead of a red check. Do not make it a required check.
 #
-# Claude can only read files and never holds the GitHub token. A separate step
-# posts the comment.
+# The app at the head commit runs end to end in a sandbox: a separate Linux user
+# with no secrets. A fixed baseline runs first without Claude. Claude can then
+# read files and run its own scenarios there, and has no shell. It never holds the
+# GitHub token; a separate step posts the comment.
 
 name: AI Review
 
@@ -39,15 +41,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false   # Claude can read .git, so keep the token out of it
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - name: Install Claude Code
         id: install
         continue-on-error: true
         run: npm install --global @anthropic-ai/claude-code@2.1.352
 
+      - name: Test the head commit end to end
+        id: e2e
+        timeout-minutes: 6
+        continue-on-error: true
+        run: .github/ai-review/start-sandbox.sh "$RUNNER_TEMP"
+
       - name: Prepare the request
         id: request
         continue-on-error: true
-        run: node .github/ai-review/review.js request "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/request.md"
+        run: node .github/ai-review/review.js request "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/baseline.txt" > "$RUNNER_TEMP/request.md"
 
       - name: Review
         id: review
@@ -57,11 +70,16 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           claude -p --restricted --strict-mcp-config --tools Read,Glob,Grep \
+            --mcp-config .github/ai-review/mcp.json --allowedTools mcp__e2e__run_scenario \
             --permission-mode dontAsk --no-session-persistence \
             --model claude-sonnet-5-5 --max-budget-usd 2 --output-format json \
             --append-system-prompt "$(cat .github/ai-review/prompt.md)" \
             < "$RUNNER_TEMP/request.md" > "$RUNNER_TEMP/result.json" ||
             { head -c 1000 "$RUNNER_TEMP/result.json"; exit 1; }
+
+      - name: Show the scenarios Claude ran
+        if: always() && steps.e2e.outcome == 'success'
+        run: cat "$RUNNER_TEMP/sandbox.log"
 
       - name: Post the comment
         id: post
