@@ -12,6 +12,7 @@ const FIRST_REVIEW_OUTPUT_FORMAT = `{
                     {
                         "text": "...",
                         "blocking": true | false,
+                        "line": <lineNumber, optional>
                     }
                 ]
             }`;
@@ -25,6 +26,7 @@ const RE_REVIEW_OUTPUT_FORMAT = `{
                     {
                         "text": "...",
                         "blocking": true | false,
+                        "line": <lineNumber, optional>
                     }
                 ],
                 "previousFindings": [
@@ -88,6 +90,7 @@ function buildReviewPrompt(file, analysis, previousFindings = []) {
             - Favour blocking false: does this change improve code health versus the current state? It does not need to be perfect.
             - Favour blocking true: if there is a correctness bug, security vulnerability, or the change actively degrades code health.
             - Style/naming/preference points are "nits" — never block on these alone.
+            - Set a suggestion's "line" to the lineNumber of the relevant entry in addedLines of the diff analysis. Omit "line" when the suggestion is not about one specific line.
 
             ## File:
             ${JSON.stringify(file, null, 2)}

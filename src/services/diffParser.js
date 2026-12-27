@@ -50,13 +50,13 @@ const EXCLUDE_PATTERNS = {
 };
 
 /**
- * Parses patch for added lines.
  * @param {string} patch
- * @returns {DiffLine[]} Added lines, numbered on the new side
+ * @returns {{addedLines: DiffLine[], commentableLines: Set<number>}}
  */
-function getAddedLines(patch) {
+function parseNewSide(patch) {
     const lines = patch.split("\n");
     const addedLines = [];
+    const commentableLines = new Set();
 
     let newLineNumber = 0;
     let inHunk = false;
@@ -87,18 +87,38 @@ function getAddedLines(patch) {
                 lineNumber: newLineNumber,
                 content: line.slice(1),
             });
+            commentableLines.add(newLineNumber);
             newLineNumber++;
             continue;
         }
 
         // Context line
         if (line.startsWith(" ")) {
+            commentableLines.add(newLineNumber);
             newLineNumber++;
             continue;
         }
     }
 
-    return addedLines;
+    return { addedLines, commentableLines };
+}
+
+/**
+ * Parses patch for added lines.
+ * @param {string} patch
+ * @returns {DiffLine[]} Added lines, numbered on the new side
+ */
+function getAddedLines(patch) {
+    return parseNewSide(patch).addedLines;
+}
+
+/**
+ * Lists the lines an inline comment can attach to on the new side of the patch.
+ * @param {string} patch
+ * @returns {Set<number>} Line numbers of added and context lines
+ */
+function getCommentableLines(patch) {
+    return parseNewSide(patch).commentableLines;
 }
 
 /**
@@ -453,6 +473,7 @@ function analyzeDiff(patch, filename) {
 
 module.exports = {
     getAddedLines,
+    getCommentableLines,
     getDeletedLines,
     detectLanguage,
     isTestFile,

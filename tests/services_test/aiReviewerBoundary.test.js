@@ -4,6 +4,7 @@ jest.mock("../../src/config", () => ({ config: { openaiApiKey: "test-key", revie
 jest.mock("openai", () => ({ OpenAI: jest.fn(() => ({ responses: { create: mockCreate } })) }));
 jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
+const logger = require("../../src/utils/logger");
 const reviewer = require("../../src/services/aiReviewer");
 
 const SEVERITIES = ["none", "low", "medium", "high"];
@@ -99,5 +100,92 @@ describe("AIReviewer.reviewCode output boundary", () => {
 
         expectReviewContract(review);
         expect(review.reviewFailed).toBe(true);
+    });
+});
+
+describe("AIReviewer.reviewCode suggestion lines", () => {
+    const file = {
+        filename: "src/app.js",
+        patch: [
+            "@@ -10,3 +20,3 @@",
+            " context at new 20",
+            "-removed at old 11",
+            "+added at new 21",
+            " context at new 22",
+            "@@ -50,2 +60,2 @@",
+            " context at new 60",
+            "-removed at old 51",
+            "+added at new 61",
+        ].join("\n"),
+    };
+
+    function replyWithSuggestion(extra) {
+        return JSON.stringify({
+            severity: "medium",
+            summary: "One issue",
+            suggestions: [{ text: "Handle null", blocking: true, ...extra }],
+        });
+    }
+
+    beforeEach(() => {
+        logger.warn.mockClear();
+    });
+
+    it.each([
+        ["an added line", 21],
+        ["a context line", 22],
+        ["an added line in a later hunk", 61],
+        ["a context line in a later hunk", 60],
+    ])("keeps %s", async (_label, line) => {
+        const review = await reviewerReturning(replyWithSuggestion({ line })).reviewCode(file, {});
+
+        expect(review.suggestions).toEqual([{ text: "Handle null", blocking: true, line }]);
+        expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["a line past the patch", 62],
+        ["a line between hunks", 40],
+        ["a line deleted on the old side", 11],
+        ["zero", 0],
+        ["a negative number", -21],
+        ["a fraction", 21.5],
+        ["a numeric string", "21"],
+        ["a boolean", true],
+        ["an array", [21]],
+        ["an object", { start: 21 }],
+    ])("removes %s but keeps the suggestion and its verdict", async (_label, line) => {
+        const review = await reviewerReturning(replyWithSuggestion({ line })).reviewCode(file, {});
+
+        expect(review.suggestions).toStrictEqual([{ text: "Handle null", blocking: true }]);
+        expect(review.approved).toBe(false);
+        expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { filename: file.filename, line });
+    });
+
+    it.each([
+        ["missing", {}],
+        ["null", { line: null }],
+    ])("accepts a %s line without logging", async (_label, extra) => {
+        const review = await reviewerReturning(replyWithSuggestion(extra)).reviewCode(file, {});
+
+        expect(review.suggestions).toStrictEqual([{ text: "Handle null", blocking: true }]);
+        expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it("checks each line against the patch of the file under review", async () => {
+        const otherFile = { filename: "src/other.js", patch: "@@ -1 +1 @@\n-a\n+b" };
+        const reply = replyWithSuggestion({ line: 21 });
+
+        const review = await reviewerReturning(reply).reviewCode(file, {});
+        const otherReview = await reviewerReturning(reply).reviewCode(otherFile, {});
+
+        expect(review.suggestions[0].line).toBe(21);
+        expect(otherReview.suggestions[0]).not.toHaveProperty("line");
+    });
+
+    it("trusts no line when parseReview gets no commentable lines", () => {
+        const review = reviewer.parseReview(replyWithSuggestion({ line: 21 }), file.filename);
+
+        expect(review.suggestions).toStrictEqual([{ text: "Handle null", blocking: true }]);
     });
 });
