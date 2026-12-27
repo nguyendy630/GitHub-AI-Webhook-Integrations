@@ -39,6 +39,21 @@ describe("buildReviewPrompt", () => {
     });
 });
 
+describe("buildReviewPrompt suggestion lines", () => {
+    const file = { filename: "src/auth.js", patch: "@@ -0,0 +1 @@\n+hashPassword()" };
+    const analysis = { addedLines: [{ lineNumber: 1, content: "hashPassword()" }] };
+
+    it.each([
+        ["first review", []],
+        ["re-review", [{ text: "Use bcrypt", kind: "suggestion", blocking: true }]],
+    ])("asks for an optional line in the %s prompt", (_label, previousFindings) => {
+        const prompt = buildReviewPrompt(file, analysis, previousFindings);
+
+        expect(prompt).toContain('"line": <lineNumber, optional>');
+        expect(prompt).toContain('Omit "line" when the suggestion is not about one specific line.');
+    });
+});
+
 describe("AIReviewer.parseReview", () => {
     it("marks a high severity review as not approved even with no suggestions", () => {
         const raw = JSON.stringify({
