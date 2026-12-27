@@ -39,7 +39,7 @@ app.post("/api/webhooks", verifySignature, (req, res) => {
 // Error Handling middleware.
 app.use((err, req, res, _next) => {
     logger.error("Unhandled error", { error: err.message });
-    res.status(500).json({ message: "Someting Went Wrong!" });
+    res.status(500).json({ message: "Something Went Wrong!" });
 });
 
 function start() {
