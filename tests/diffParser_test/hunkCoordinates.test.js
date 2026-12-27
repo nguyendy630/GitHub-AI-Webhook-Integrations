@@ -1,4 +1,4 @@
-const { getAddedLines, getDeletedLines } = require("../../src/services/diffParser");
+const { getAddedLines, getCommentableLines, getDeletedLines } = require("../../src/services/diffParser");
 
 describe("hunk coordinates", () => {
     const patch = [
@@ -20,6 +20,27 @@ describe("hunk coordinates", () => {
             { lineNumber: 21, content: "added at new 21" },
             { lineNumber: 22, content: "added at new 22" },
         ]);
+    });
+
+    it("lists added and context lines of every hunk as commentable, on the new side only", () => {
+        expect([...getCommentableLines(patch)]).toEqual([20, 21, 22, 23, 24, 61]);
+    });
+
+    it("lists no commentable lines for a hunk that only deletes", () => {
+        expect(getCommentableLines("@@ -1,2 +0,0 @@\n-a\n-b").size).toBe(0);
+    });
+
+    it("does not count the no-newline marker as a commentable line", () => {
+        const noNewlinePatch = [
+            "@@ -1 +1,2 @@",
+            "-a",
+            "\\ No newline at end of file",
+            "+a",
+            "+b",
+            "\\ No newline at end of file",
+        ].join("\n");
+
+        expect([...getCommentableLines(noNewlinePatch)]).toEqual([1, 2]);
     });
 
     it("numbers deleted lines on the old (-) side across hunks", () => {
