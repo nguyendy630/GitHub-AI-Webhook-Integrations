@@ -1,0 +1,75 @@
+# Posts one AI review comment for each push to the owner's pull requests.
+#
+# Advisory only. Pull requests from anyone else skip the job (grey), and a failed
+# review leaves a warning instead of a red check. Do not make it a required check.
+#
+# Claude can only read files and never holds the GitHub token. A separate step
+# posts the comment.
+
+name: AI Review
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: AI Review
+    # The owner's pull requests, including those opened by the owner's agents App.
+    # Forks never run: GitHub gives them no secrets.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["nguyendy630", "nguyendy630-agents[bot]"]'), github.event.pull_request.user.login)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout the pull request head
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false   # Claude can read .git, so keep the token out of it
+
+      - name: Install Claude Code
+        id: install
+        continue-on-error: true
+        run: npm install --global @anthropic-ai/claude-code@2.1.352
+
+      - name: Review
+        id: review
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          node .github/ai-review/review.js request "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/request.md"
+          claude -p --restricted --strict-mcp-config --tools Read,Glob,Grep \
+            --permission-mode dontAsk --no-session-persistence \
+            --model claude-sonnet-5-5 --max-budget-usd 2 --output-format json \
+            --append-system-prompt "$(cat .github/ai-review/prompt.md)" \
+            < "$RUNNER_TEMP/request.md" > "$RUNNER_TEMP/result.json" ||
+            { head -c 1000 "$RUNNER_TEMP/result.json"; exit 1; }
+
+      - name: Post the comment
+        id: post
+        if: steps.review.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          node .github/ai-review/review.js comment "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/result.json" > "$RUNNER_TEMP/comment.md"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$RUNNER_TEMP/comment.md" --jq .html_url
+
+      - name: Warn when there is no review
+        if: steps.post.outcome != 'success'
+        run: echo "::warning title=AI Review::No review was posted. This does not block the merge. See the steps above."

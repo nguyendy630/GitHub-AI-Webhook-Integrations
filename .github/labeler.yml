@@ -49,6 +49,7 @@
       - "src/services/reviewPrompt.js"
       - "package.json"
       - ".github/workflows/**"
+      - ".github/ai-review/**"
       - ".github/CODEOWNERS"
       - "eslint.config.js"
       - ".claude/settings.json"

@@ -1,0 +1,63 @@
+// Text handling for .github/workflows/ai-review.yaml, which runs git, Claude and gh.
+//   node review.js request <event.json>                 prints the message for Claude
+//   node review.js comment <event.json> <result.json>   prints the pull request comment
+
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+
+const MAX_DIFF_CHARS = 200_000;
+const MAX_REVIEW_CHARS = 60_000;
+const REVIEW_START = "**TL;DR:**";
+const MARKER = /<!-- kit-reviewer .*?-->/g;
+
+function buildRequest(pullRequest, diff) {
+  const shownDiff =
+    diff.length > MAX_DIFF_CHARS
+      ? `${diff.slice(0, MAX_DIFF_CHARS)}\n\n(The diff was cut short here because it is too long.)`
+      : diff;
+  return [
+    `Pull request #${pullRequest.number}: ${pullRequest.title}`,
+    `Description:\n${pullRequest.body || "(none)"}`,
+    `Diff:\n${shownDiff}`,
+  ].join("\n\n");
+}
+
+/**
+ * The fixer agent finds reviews by the marker on the last line, so only this
+ * function may write one: any marker in Claude's reply is removed.
+ */
+function buildComment(claudeResult, headSha) {
+  const reply = claudeResult.result ?? "";
+  const start = reply.indexOf(REVIEW_START);
+  if (claudeResult.is_error || start === -1) {
+    throw new Error(`Claude returned no usable review: ${reply.slice(0, 300)}`);
+  }
+  const review = reply.slice(start).replace(MARKER, "").trim().slice(0, MAX_REVIEW_CHARS);
+  return `${review}\n\n<!-- kit-reviewer sha=${headSha} -->\n`;
+}
+
+function readJson(path) {
+  return JSON.parse(fs.readFileSync(path, "utf8"));
+}
+
+function main([command, eventPath, resultPath]) {
+  const pullRequest = readJson(eventPath).pull_request;
+  const headSha = pullRequest.head.sha;
+  if (command === "request") {
+    const diff = execFileSync("git", ["diff", `${pullRequest.base.sha}...${headSha}`], {
+      encoding: "utf8",
+      maxBuffer: 100 * 1024 * 1024,
+    });
+    return buildRequest(pullRequest, diff);
+  }
+  if (command === "comment") {
+    return buildComment(readJson(resultPath), headSha);
+  }
+  throw new Error(`Unknown command: ${command}`);
+}
+
+if (require.main === module) {
+  process.stdout.write(main(process.argv.slice(2)));
+}
+
+module.exports = { buildRequest, buildComment };

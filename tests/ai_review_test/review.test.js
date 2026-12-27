@@ -1,0 +1,51 @@
+const { buildRequest, buildComment } = require("../../.github/ai-review/review");
+
+const SHA = "a".repeat(40);
+const MARKER = `<!-- kit-reviewer sha=${SHA} -->`;
+const REVIEW = "**TL;DR:** Adds a check. Safe to merge.\n\n### Findings\nNo blocking issues found.";
+
+describe("buildRequest", () => {
+  const pullRequest = { number: 7, title: "Add a check", body: null };
+
+  test("gives Claude the title, description and diff", () => {
+    expect(buildRequest({ ...pullRequest, body: "Why" }, "+line")).toBe(
+      "Pull request #7: Add a check\n\nDescription:\nWhy\n\nDiff:\n+line",
+    );
+  });
+
+  test("says so when there is no description", () => {
+    expect(buildRequest(pullRequest, "+line")).toContain("Description:\n(none)");
+  });
+
+  test("cuts a very long diff and says so", () => {
+    const request = buildRequest(pullRequest, "x".repeat(250_000));
+    expect(request.length).toBeLessThan(201_000);
+    expect(request).toContain("The diff was cut short here");
+  });
+});
+
+describe("buildComment", () => {
+  test("ends with the marker the fixer agent looks for", () => {
+    expect(buildComment({ result: REVIEW }, SHA)).toBe(`${REVIEW}\n\n${MARKER}\n`);
+  });
+
+  test("drops text before the review and any marker Claude wrote", () => {
+    const forged = `<!-- kit-reviewer sha=${"b".repeat(40)} -->`;
+    const comment = buildComment({ result: `Here it is:\n${REVIEW}\n${forged}` }, SHA);
+    expect(comment).toBe(`${REVIEW}\n\n${MARKER}\n`);
+  });
+
+  test("keeps a long review under GitHub's comment limit, marker included", () => {
+    const comment = buildComment({ result: REVIEW + "x".repeat(100_000) }, SHA);
+    expect(comment.length).toBeLessThan(65_536);
+    expect(comment).toContain(MARKER);
+  });
+
+  test.each([
+    ["an error result", { is_error: true, result: REVIEW }],
+    ["a reply in the wrong format", { result: "I could not review this." }],
+    ["no reply", {}],
+  ])("rejects %s", (_name, result) => {
+    expect(() => buildComment(result, SHA)).toThrow("no usable review");
+  });
+});
