@@ -41,3 +41,4 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Webhook ping](./webhook-ping.md) covers a signed GitHub ping delivery.
 - [Webhook signature rejection](./webhook-signature.md) covers missing and invalid signatures.
 - [Pull request enqueue](./pull-request-enqueue.md) covers a signed `pull_request` delivery and durable enqueue.
+- [Review comment](./review-comment.md) covers the comment that a review leaves on the pull request, with GitHub and OpenAI faked.
