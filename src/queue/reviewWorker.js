@@ -339,6 +339,7 @@ async function processReview(job) {
                     jobId: job.id,
                     pr: prNumber,
                     repo,
+                    commentCount: inlineComments.length,
                     error: error.message,
                 });
             }
