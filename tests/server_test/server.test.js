@@ -1,69 +1,121 @@
-const mockRoutes = {};
-const mockApp = {
-    use: jest.fn(),
-    get: jest.fn(),
-    post: jest.fn((path, handler) => { mockRoutes[path] = handler; }),
-    listen: jest.fn(() => ({ close: jest.fn() })),
-};
-const mockVerify = jest.fn();
-const mockHandleEvent = jest.fn();
+// Real HTTP against the Express app. Signature verification runs for real;
+// only the event handler (which would reach Redis) is faked.
+const crypto = require("node:crypto");
 
-jest.mock("dotenv", () => ({ config: jest.fn() }));
-jest.mock("express", () => {
-    const express = jest.fn(() => mockApp);
-    express.json = jest.fn(() => jest.fn());
-    return express;
-});
-jest.mock("@octokit/webhooks", () => ({
-    Webhooks: jest.fn().mockImplementation(() => ({ verify: mockVerify })),
-}));
+const mockHandleEvent = jest.fn();
 jest.mock("../../src/webhooks/handler", () => ({ handleEvent: mockHandleEvent }));
-jest.mock("../../src/queue/reviewWorker", () => ({ close: jest.fn() }));
 jest.mock("../../src/utils/logger", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
-describe("webhook endpoint", () => {
-    let processOnSpy;
+const { config } = require("../../src/config");
+const { app } = require("../../src/server");
 
-    beforeAll(() => {
-        processOnSpy = jest.spyOn(process, "on").mockImplementation(() => process);
-        require("../../src/server");
+let server;
+let baseUrl;
+
+beforeAll(async () => {
+    server = app.listen(0);
+    await new Promise(resolve => server.once("listening", resolve));
+    baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+afterAll(() => new Promise(resolve => server.close(resolve)));
+
+beforeEach(() => {
+    jest.clearAllMocks();
+    mockHandleEvent.mockResolvedValue(undefined);
+});
+
+function sign(body, secret = config.githubWebhookSecret) {
+    return "sha256=" + crypto.createHmac("sha256", secret).update(body).digest("hex");
+}
+
+function postWebhook(body, headers = {}) {
+    return fetch(`${baseUrl}/api/webhooks`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            "x-github-event": "pull_request",
+            "x-github-delivery": "delivery-1",
+            "x-hub-signature-256": sign(body),
+            ...headers,
+        },
+        body,
+    });
+}
+
+describe("POST /api/webhooks", () => {
+    it("accepts a correctly signed delivery and hands the parsed payload to the handler", async () => {
+        const body = JSON.stringify({ action: "opened", number: 1 });
+
+        const res = await postWebhook(body);
+
+        expect(res.status).toBe(200);
+        expect(mockHandleEvent).toHaveBeenCalledWith("pull_request", { action: "opened", number: 1 }, "delivery-1");
     });
 
-    afterAll(() => {
-        processOnSpy.mockRestore();
+    it("verifies the raw bytes GitHub signed, not re-serialized JSON", async () => {
+        const body = '{"action":"opened",   "number":1}';
+
+        const res = await postWebhook(body);
+
+        expect(res.status).toBe(200);
     });
 
-    beforeEach(() => {
-        jest.clearAllMocks();
-        mockVerify.mockResolvedValue(true);
+    it("responds 200 without waiting for event handling to finish", async () => {
+        mockHandleEvent.mockReturnValue(new Promise(() => {}));
+
+        const res = await postWebhook("{}");
+
+        expect(res.status).toBe(200);
     });
 
-    it("finishes the request handler without waiting for asynchronous event handling", async () => {
-        let finishHandling;
-        mockHandleEvent.mockReturnValue(new Promise(resolve => { finishHandling = resolve; }));
-        const req = {
-            headers: {
-                "x-hub-signature-256": "sha256=valid",
-                "x-github-event": "pull_request",
-                "x-github-delivery": "delivery-1",
-            },
-            rawBody: "{}",
-            body: {},
-        };
-        const res = {
-            headersSent: false,
-            status: jest.fn().mockReturnThis(),
-            json: jest.fn().mockReturnThis(),
-        };
+    it("rejects a signature made with the wrong secret with 401 and never handles the event", async () => {
+        const body = "{}";
 
-        let routeFinished = false;
-        const routePromise = mockRoutes["/api/webhooks"](req, res).then(() => { routeFinished = true; });
-        await new Promise(resolve => setImmediate(resolve));
+        const res = await postWebhook(body, { "x-hub-signature-256": sign(body, "not-the-secret") });
 
-        expect(res.status).toHaveBeenCalledWith(200);
-        expect(routeFinished).toBe(true);
+        expect(res.status).toBe(401);
+        expect(mockHandleEvent).not.toHaveBeenCalled();
+    });
 
-        finishHandling();
-        await routePromise;
+    it("rejects a body altered after signing with 401", async () => {
+        const res = await postWebhook('{"action":"closed"}', { "x-hub-signature-256": sign('{"action":"opened"}') });
+
+        expect(res.status).toBe(401);
+        expect(mockHandleEvent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["garbage", "not-a-signature"],
+        ["wrong length", "sha256=abc"],
+        ["sha1 prefix", "sha1=" + "0".repeat(40)],
+    ])("rejects a malformed signature (%s) with 401", async (_label, signature) => {
+        const res = await postWebhook("{}", { "x-hub-signature-256": signature });
+
+        expect(res.status).toBe(401);
+        expect(mockHandleEvent).not.toHaveBeenCalled();
+    });
+
+    it("rejects a missing signature with 400", async () => {
+        const res = await postWebhook("{}", { "x-hub-signature-256": "" });
+
+        expect(res.status).toBe(400);
+        expect(mockHandleEvent).not.toHaveBeenCalled();
+    });
+
+    it("rejects a missing event header with 400", async () => {
+        const res = await postWebhook("{}", { "x-github-event": "" });
+
+        expect(res.status).toBe(400);
+        expect(mockHandleEvent).not.toHaveBeenCalled();
+    });
+});
+
+describe("GET /health", () => {
+    it("reports healthy", async () => {
+        const res = await fetch(`${baseUrl}/health`);
+
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ status: "Healthy" });
     });
 });

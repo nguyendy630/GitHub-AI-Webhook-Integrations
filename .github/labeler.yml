@@ -1,7 +1,7 @@
 # ============================================================
 # .github/labeler.yml — PR Label Rules
 # ============================================================
-# This config is used by the pr-labeler.yml workflow.
+# This config is used by the pr-labeler.yaml workflow.
 # Format: "label-name": list of file glob patterns
 #
 # When a PR touches any matching file, that label is applied.
@@ -39,3 +39,16 @@
       - "*.yml"
       - "*.yaml"
       - ".env*"
+# Applied when a PR touches a path that needs human review.
+# Keep in sync with .github/CODEOWNERS.
+"high-risk":
+  - changed-files:
+    - any-glob-to-any-file:
+      - "src/webhooks/verifySignature.js"
+      - "src/queue/reviewQueue.js"
+      - "src/services/reviewPrompt.js"
+      - "package.json"
+      - ".github/workflows/**"
+      - ".github/CODEOWNERS"
+      - "eslint.config.js"
+      - ".claude/settings.json"

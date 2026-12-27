@@ -7,8 +7,8 @@ jest.mock("bullmq", () => ({
     },
 }));
 
-jest.mock("../../src/queue/redisConnection", () => ({
-    connection: { host: "localhost", port: 6379 },
+jest.mock("../../src/config", () => ({
+    config: { redis: { host: "localhost", port: 6379 } },
 }));
 
 describe("reviewQueue", () => {
@@ -32,14 +32,5 @@ describe("reviewQueue", () => {
         expect(options).not.toHaveProperty("timeout");
         expect(options).not.toHaveProperty("limiter");
         expect(options).not.toHaveProperty("concurrency");
-    });
-
-    it("fails fast when the Redis connection is missing", () => {
-        jest.resetModules();
-        jest.doMock("../../src/queue/redisConnection", () => ({ connection: null }));
-
-        expect(() => require("../../src/queue/reviewQueue")).toThrow(
-            "Redis connection must include a valid host and port.",
-        );
     });
 });

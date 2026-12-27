@@ -1,5 +1,9 @@
 const logger = require("./logger");
 
+/** @typedef {import("../types").AIReviewResult} AIReviewResult */
+/** @typedef {import("../types").PreviousFinding} PreviousFinding */
+/** @typedef {import("../types").PreviousFindingsByFile} PreviousFindingsByFile */
+
 const FINDINGS_PAYLOAD_PREFIX = "<!-- ai-review-findings:";
 const FINDINGS_PAYLOAD_SUFFIX = " -->";
 const REVIEW_COMMENT_MARKER = "<!-- ai-code-review -->";
@@ -10,10 +14,11 @@ const SEVERITY_EMOJI_PATTERN = "🔴|🟡|🟢|⚪|❓";
  * Only includes files with severity > 'none' (i.e., files that need attention),
  * plus re-reviewed files that still have fixed or still-open previous findings.
  *
- * @param {Array<object>} reviews - Array of review objects with structure:
- *   { filename, severity, summary, suggestions[], securityFlags[], approved,
- *     isReReview?, fixedFindings?, stillOpenFindings? }
+ * The comment starts with a hidden payload of each file's open findings and
+ * the reviewed head SHA, which the next review reads back.
  *
+ * @param {AIReviewResult[]} reviews
+ * @param {{headSha?: string | null}} [options]
  * @returns {string} - Formatted markdown comment body, or empty string if no issues
  */
 function formatReviewsAsMarkdown(reviews, options = {}) {
@@ -71,8 +76,10 @@ function formatReviewsAsMarkdown(reviews, options = {}) {
  * Reads previous per-file findings from a posted AI review comment.
  * Prefers the hidden JSON payload and falls back to parsing the visible markdown.
  *
- * @param {string} commentBody
- * @returns {Object<string, Array<object>>} findings keyed by filename
+ * This is the boundary for the posted comment body: everything it returns is normalized.
+ *
+ * @param {string | undefined | null} commentBody
+ * @returns {PreviousFindingsByFile}
  */
 function parsePreviousFindings(commentBody) {
     if (typeof commentBody !== "string" || !commentBody.trim()) {
@@ -89,7 +96,7 @@ function parsePreviousFindings(commentBody) {
 
 /**
  * Reads the head SHA recorded in a bot-owned review comment payload.
- * @param {string} commentBody
+ * @param {string | undefined | null} commentBody
  * @returns {string|null}
  */
 function parseReviewedHeadSha(commentBody) {
@@ -106,7 +113,7 @@ function parseReviewedHeadSha(commentBody) {
 /**
  * Adds a bot-owned payload with the reviewed head SHA to a comment body.
  * @param {string} commentBody
- * @param {string|null} headSha
+ * @param {string | null | undefined} headSha
  * @returns {string}
  */
 function withReviewedHeadSha(commentBody, headSha) {
@@ -154,10 +161,6 @@ function getSeverityEmoji(severity) {
 }
 
 function shouldIncludeReview(review) {
-    if (!review || typeof review !== "object") {
-        return false;
-    }
-
     const severityOrder = { none: 0, low: 1, medium: 2, high: 3 };
     if (severityOrder[review.severity] > 0) {
         return true;
@@ -223,26 +226,18 @@ function formatFindingSection(title, findings) {
     return section;
 }
 
+/**
+ * @param {PreviousFinding} finding
+ * @returns {string}
+ */
 function formatFindingLabel(finding) {
-    if (!finding || typeof finding !== "object") {
-        return String(finding);
-    }
-
     const text = sanitizeCommentText(finding.text);
 
     if (finding.kind === "security") {
         return `⚠️ ${text}`;
     }
 
-    if (finding.blocking) {
-        return `🚫 Blocking: ${text}`;
-    }
-
-    if (finding.kind === "suggestion" || finding.blocking === false) {
-        return `📝 Nit: ${text}`;
-    }
-
-    return text;
+    return finding.blocking ? `🚫 Blocking: ${text}` : `📝 Nit: ${text}`;
 }
 
 function formatSuggestions(suggestions) {
@@ -275,10 +270,6 @@ function collectOpenFindingsByFile(reviews) {
     const findingsByFile = {};
 
     reviews.forEach((review) => {
-        if (!review || typeof review.filename !== "string") {
-            return;
-        }
-
         const findings = [];
         const seen = new Set();
 
@@ -389,18 +380,23 @@ function normalizeFindingsPayload(value) {
     return { headSha: null, files };
 }
 
+/**
+ * @param {unknown} value
+ * @returns {PreviousFindingsByFile | null}
+ */
 function normalizeFindingsByFile(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
         return null;
     }
 
+    /** @type {PreviousFindingsByFile} */
     const findingsByFile = {};
     Object.entries(value).forEach(([filename, findings]) => {
         if (typeof filename !== "string" || !filename.trim() || !Array.isArray(findings)) {
             return;
         }
 
-        const normalized = findings.map(normalizeFinding).filter(Boolean);
+        const normalized = findings.map(normalizeFinding).filter((finding) => finding !== null);
         if (normalized.length > 0) {
             findingsByFile[filename] = normalized;
         }
@@ -409,21 +405,25 @@ function normalizeFindingsByFile(value) {
     return findingsByFile;
 }
 
+/**
+ * @param {unknown} finding
+ * @returns {PreviousFinding | null}
+ */
 function normalizeFinding(finding) {
     if (typeof finding === "string" && finding.trim()) {
         return { text: finding.trim(), kind: "suggestion", blocking: false };
     }
 
-    if (!finding || typeof finding !== "object" || typeof finding.text !== "string" || !finding.text.trim()) {
+    if (!finding || typeof finding !== "object" || !("text" in finding) || typeof finding.text !== "string" || !finding.text.trim()) {
         return null;
     }
 
-    const kind = finding.kind === "security" ? "security" : "suggestion";
-    return {
-        text: finding.text.trim(),
-        kind,
-        blocking: kind === "security" ? false : Boolean(finding.blocking),
-    };
+    const text = finding.text.trim();
+    // Security flags do not affect approval, so they are never blocking.
+    if ("kind" in finding && finding.kind === "security") {
+        return { text, kind: "security", blocking: false };
+    }
+    return { text, kind: "suggestion", blocking: "blocking" in finding && Boolean(finding.blocking) };
 }
 
 function parseFindingsFromMarkdown(commentBody) {

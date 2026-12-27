@@ -1,152 +1,41 @@
-# AGENTS — Agent Guidance for this Repo
+# Agent guide
 
-# GitHub AI Webhook Integrations — Project Summary (Previous Conversation History)
-**Repo:** https://github.com/nguyendy630/GitHub-AI-Webhook-Integrations
+This server receives GitHub pull request webhooks, reviews the changed files with OpenAI, and posts one summary comment on the pull request.
 
----
+## Commands
 
-## Project Overview
-A Node.js webhook server that listens for GitHub PR events, analyzes code diffs, and posts AI-generated code reviews back to the PR. Deployed on Vercel.
+- `npm install` installs dependencies.
+- `npm run check` runs lint, typecheck, and tests with coverage thresholds. CI runs the same steps on every push and pull request. Run it before you commit.
+- `npm test` runs Jest. Pass one file to run it alone, as in `npx jest tests/pipeline_test/reviewPipeline.test.js`.
+- `npm run dev` starts the server with nodemon. It needs Redis and the variables that `src/config.js` requires.
 
----
+ESLint, `tsconfig.json`, and the coverage thresholds in `package.json` enforce the code conventions. A lint error message names the fix.
 
-## Tech Stack
-- **Runtime:** Node.js (CommonJS — no `"type": "module"`)
-- **Framework:** Express
-- **AI:** OpenAI (switched from Gemini mid-session)
-- **GitHub API:** Octokit
-- **Logging:** Winston
-- **Deployment:** Vercel (serverless functions in `api/` folder)
-- **Local Dev:** nodemon
----
+## Module map
 
-## File Structure
-```
-GitHub-AI-Webhook-Integrations/
-├── .github/
-│   ├── workflows       ← Vercel serverless entry, Express app, webhook endpoints
-│   │   ├── ci.yml  ← AI review logic (PRIMARY FOCUS THIS SESSION)
-│   │   ├── pr-labeler.yml  ← AI review logic (PRIMARY FOCUS THIS SESSION)
-│   ├── labeler.yml       ← Vercel serverless entry, Express app, webhook endpoints
-├── api/
-│   ├── webhooks.js        ← Vercel serverless entry, Express app, webhook endpoint
-│   ├── health.js          ← GET /health
-│   └── stats.js           ← GET /stats (stubbed)
-├── src/
-│   ├── server.js          ← Local dev server
-│   ├── services/
-│   │   ├── aiReviewer.js  ← AI review logic (PRIMARY FOCUS THIS SESSION)
-│   │   ├── diffParser.js  ← Parses unified diffs
-│   │   └── services.js    ← Octokit GitHub API wrapper
-│   ├── webhooks/
-│   │   ├── handler.js     ← Routes events, queueReview() lives here
-│   │   └── validator.js   ← Empty placeholder
-│   └── utils/
-│       └── logger.js      ← Winston logger
-├── .env                   ← OPENAI_API_KEY, GH_WEBHOOK secret
-├── package.json
-└── vercel.json
-```
+The modules are listed in request order. [docs/github-webhook-data-flow.md](docs/github-webhook-data-flow.md) explains the flow.
 
----
+| Module | Role |
+| --- | --- |
+| `src/server.js` | Express app. Verifies the signature, responds 200, then calls `handleEvent()`. |
+| `src/webhooks/verifySignature.js` | HMAC check over the raw request body. |
+| `src/webhooks/handler.js` | Routes events and enqueues one review job per pull request head commit. |
+| `src/queue/reviewQueue.js` | BullMQ producer and retry policy. |
+| `src/queue/reviewWorker.js` | BullMQ consumer. Reads previous findings, then runs fetch, filter, analyze, review, format, and post. |
+| `src/services/services.js` | GitHub REST calls. Creates or updates the single marked review comment. |
+| `src/services/octokitClient.js` | Loads the ESM-only `@octokit/rest` client. |
+| `src/services/diffParser.js` | Parses a unified diff patch into added lines, deleted lines, and language facts. |
+| `src/services/aiReviewer.js` | Calls OpenAI and parses the reply into a review result. |
+| `src/services/reviewPrompt.js` | The prompt text sent to the model. |
+| `src/utils/commentFormatter.js` | Renders review results as the Markdown comment, and reads previous findings back from it. |
+| `src/config.js` | The only reader of environment variables, and the list of them. |
+| `src/types.js` | JSDoc types for data that crosses a module boundary. |
 
-## Phase Status
+## Rules that need judgment
 
-### ✅ Phase 1 — Complete (already in repo)
-- Webhook receiving + HMAC signature verification
-- Event routing (pull_request, push, ping, pull_request_review)
-- PR metadata extraction
-- GitHub API service (getPullRequest, getPRFiles, getPRDiff, getFileContent)
-- Diff parsing (addedLines, deletedLines, language detection, test file detection, new functions, import changes)
-- Winston logging
+No tool checks these rules. Apply them when you change the code.
 
-### 🔄 Phase 2 — In Progress
-`aiReviewer.js` is complete. `queueReview()` in `handler.js` still needs to be rewritten.
-
-### ⬜ Phase 3 — Not Started
-Post AI review as a GitHub PR comment (one summary comment covering all files).
-
----
-
-## aiReviewer.js — COMPLETE (built this session, not yet committed)
-
-This is where the next conversation picks up. Current `queueReview()`:
-```js
-async queueReview(prInfo) {
-    const diff = await services.getPRDiff(prInfo.repoOwner, prInfo.repoName, prInfo.number);
-    const diffAnalysis = await diffParser.analyzeDiff(diff);
-    console.log(diffAnalysis); // ← end of the line
-}
-```
-
-Needs to become:
-```js
-async queueReview(prInfo) {
-    // 1. getPRFiles() instead of getPRDiff()
-    // 2. Filter with aiReviewer.shouldReviewFile()
-    // 3. Promise.allSettled() — parallel loop: analyzeDiff() + reviewCode() per file
-    // 4. Collect fulfilled results
-    // 5. Log reviews array (Phase 3 will post to GitHub)
-}
-```
-
-Also add to top of handler.js:
-```js
-const AIReviewer = require("../services/aiReviewer");
-const aiReviewer = new AIReviewer();
-```
-
----
-
-## Key Decisions Made
-- **One summary PR comment** (not inline per-file comments) for Phase 3
-- **Parallel processing** with `Promise.allSettled()` — each file fails independently
-- **Export the class**, not an instance: `module.exports = AIReviewer`
-- **CommonJS throughout** — no `"type": "module"` in package.json
-
----
-
-## Known Bugs in Existing Code (not yet fixed)
-These are in the original repo files, not in `aiReviewer.js`:
-
-| File | Bug |
-|---|---|
-| `diffParser.js` | `containsNewFunctions` uses `.context` — should be `.content` |
-| `diffParser.js` | `hasTestChanges()` missing return statement, `language` not in scope |
-| `services.js` | `getFileContent()` passes `path` instead of `filePath` to Octokit |
-| `webhooks/validator.js` | Completely empty |
-| `api/stats.js` | `module.export` typo — should be `module.exports` |
----
-
-## Environment Variables Needed
-```
-OPENAI_API_KEY=your_key
-GH_WEBHOOK=your_github_webhook_secret
-GITHUB_TOKEN=your_github_token
-```
-
-Purpose: short, actionable instructions for AI coding agents working in this repository.
-
-**How to run tests:**
-- Install: `npm install`
-- Run tests: `npm test` (uses `jest`)
-- To test endpoints test each one individually
-
-**Key files & folders:**
-- `api/` — webhook endpoints used by Vercel serverless routes.
-- `src/` — main server and services (see `src/services/`).
-- `src/services/diffParser.js` — diff parsing and analysis logic.
-- `src/webhooks/handler.js` — orchestration that calls `diffParser.analyzeDiff`.
-- `tests/` — unit tests run by CI and `npm test`.
-
-**Important conventions and pitfalls**
-- Exports: `src/services/diffParser.js` exports a single instance (`module.exports = new DiffParser()`). Prefer `const diffParser = require('./src/services/diffParser')` instead of destructuring (`const { analyzeDiff } = ...`) because destructuring loses the instance `this` context and can break methods.
-- Diff parsing: `getAddedLines()` and `getDeletedLines()` parse unified diffs; hunk header parsing is sensitive to `@@ -a,b +c,d @@` coordinates — be careful which side (`-` vs `+`) you read for old vs new file line numbers.
-- Tests: existing tests live in `tests/` and sometimes mock simple diff strings; prefer small, focused fixtures.
-
-**Agent behavior guidance**
-- Keep changes small and targeted. When editing core utilities like `diffParser`, update or add focused unit tests in `tests/`.
-- If modifying exports/signatures, update callers (`src/webhooks/handler.js`) and tests to match.
-- Log and warn rather than throwing for non-critical failures so the webhook pipeline remains resilient.
-
-If you want, I can add more targeted agent instructions (e.g., separate instructions for `AIReviewer`, testing patterns, or CI hooks). Reply with which area to expand.
+- Validate external data where it enters, and trust it after that. The entry points are `src/config.js` for the environment, `src/webhooks/verifySignature.js` for HTTP, `validateJobData()` in `src/queue/reviewWorker.js` for queue jobs, `parseReview()` in `src/services/aiReviewer.js` for model output, `src/services/services.js` for GitHub responses, and `parsePreviousFindings()` in `src/utils/commentFormatter.js` for the posted review comment. Do not add defensive checks between these modules. Describe new shapes in `src/types.js`.
+- Test pipeline behavior in `tests/pipeline_test/reviewPipeline.test.js`. That test fakes only Redis, OpenAI, and GitHub, and runs the code in `src/` between them. Assert what GitHub receives, not which internal function ran.
+- Keep worker side effects safe to repeat. A job can run up to 3 times, and GitHub can redeliver a webhook. A new side effect must converge on one end state, the way `postPRComment()` updates the existing marked comment.
+- Put prompt changes only in `src/services/reviewPrompt.js`. In the pull request, say how the change affects the verdict and the token cost. `.github/CODEOWNERS` sends that file, and the other high-risk paths it lists, to the owner.
