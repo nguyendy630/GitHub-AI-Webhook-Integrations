@@ -231,13 +231,19 @@ function formatFindingSection(title, findings) {
  * @returns {string}
  */
 function formatFindingLabel(finding) {
-    const text = sanitizeCommentText(finding.text);
-
     if (finding.kind === "security") {
-        return `⚠️ ${text}`;
+        return `⚠️ ${sanitizeCommentText(finding.text)}`;
     }
 
-    return finding.blocking ? `🚫 Blocking: ${text}` : `📝 Nit: ${text}`;
+    return formatSuggestionLabel(finding);
+}
+
+/**
+ * @param {{text: string, blocking: boolean}} suggestion
+ * @returns {string}
+ */
+function formatSuggestionLabel(suggestion) {
+    return `${suggestion.blocking ? "🚫 Blocking:" : "📝 Nit:"} ${sanitizeCommentText(suggestion.text)}`;
 }
 
 function formatSuggestions(suggestions) {
@@ -247,7 +253,7 @@ function formatSuggestions(suggestions) {
 
     let section = `**Suggestions:**\n`;
     suggestions.forEach((suggestion) => {
-        section += ` - ${suggestion.blocking ? "🚫 Blocking:" : "📝 Nit:" } ${sanitizeCommentText(suggestion.text)}\n`;
+        section += ` - ${formatSuggestionLabel(suggestion)}\n`;
     });
     section += `\n`;
     return section;

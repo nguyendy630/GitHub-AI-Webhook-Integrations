@@ -5,7 +5,7 @@ const { getOctokit } = require("./octokitClient");
 /** @typedef {import("../types").GitHubComment} GitHubComment */
 
 const REVIEW_COMMENT_MARKER = "<!-- ai-code-review -->";
-const COMMENTS_PER_PAGE = 100;
+const ITEMS_PER_PAGE = 100;
 const FILES_PER_PAGE = 100;
 
 // Comment writes in flight, keyed by PR, so one process never races itself.
@@ -147,40 +147,32 @@ function withReviewMarker(commentBody) {
 }
 
 /**
- * Lists every issue comment on a pull request, following GitHub pagination.
- * @param {string} owner
- * @param {string} repo
- * @param {number} prNumber
- * @returns {Promise<GitHubComment[]>}
+ * Collects every item of a paginated GitHub list.
+ * @template T
+ * @param {(paging: {per_page: number, page: number}) => Promise<{data: T[]}>} listPage
+ * @returns {Promise<T[]>}
  */
-async function listPRComments(owner, repo, prNumber) {
-    const octokit = await getOctokit();
-    const comments = [];
+async function listAllPages(listPage) {
+    const items = [];
     let page = 1;
 
     while (true) {
-        const { data } = await octokit.issues.listComments({
-            owner,
-            repo,
-            issue_number: prNumber,
-            per_page: COMMENTS_PER_PAGE,
-            page,
-        });
+        const { data } = await listPage({ per_page: ITEMS_PER_PAGE, page });
 
         if (!Array.isArray(data) || data.length === 0) {
             break;
         }
 
-        comments.push(...data);
+        items.push(...data);
 
-        if (data.length < COMMENTS_PER_PAGE) {
+        if (data.length < ITEMS_PER_PAGE) {
             break;
         }
 
         page += 1;
     }
 
-    return comments;
+    return items;
 }
 
 /**
@@ -288,13 +280,14 @@ function loginsMatch(comment, botLogin) {
 }
 
 /**
- * Returns true when a comment is this bot's marked AI review comment.
+ * Returns true when this bot wrote the comment and it carries the marker.
  * @param {GitHubComment} comment
+ * @param {string} marker
  * @param {string|null} botLogin
  * @returns {boolean}
  */
-function isBotReviewComment(comment, botLogin) {
-    if (!comment || typeof comment.body !== "string" || !comment.body.includes(REVIEW_COMMENT_MARKER)) {
+function isMarkedByBot(comment, marker, botLogin) {
+    if (!comment || typeof comment.body !== "string" || !comment.body.includes(marker)) {
         return false;
     }
 
@@ -309,9 +302,12 @@ function isBotReviewComment(comment, botLogin) {
  * @returns {Promise<GitHubComment[]>}
  */
 async function findBotReviewComments(owner, repo, prNumber) {
-    const comments = await listPRComments(owner, repo, prNumber);
+    const octokit = await getOctokit();
+    const comments = await listAllPages((paging) => (
+        octokit.issues.listComments({ owner, repo, issue_number: prNumber, ...paging })
+    ));
     const botLogin = await getAuthenticatedLogin();
-    return comments.filter((comment) => isBotReviewComment(comment, botLogin));
+    return comments.filter((comment) => isMarkedByBot(comment, REVIEW_COMMENT_MARKER, botLogin));
 }
 
 /**
