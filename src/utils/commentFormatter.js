@@ -1,6 +1,7 @@
 const logger = require("./logger");
 
 /** @typedef {import("../types").AIReviewResult} AIReviewResult */
+/** @typedef {import("../types").InlineComment} InlineComment */
 /** @typedef {import("../types").PreviousFinding} PreviousFinding */
 /** @typedef {import("../types").PreviousFindingsByFile} PreviousFindingsByFile */
 
@@ -70,6 +71,21 @@ function formatReviewsAsMarkdown(reviews, options = {}) {
         });
         return "";
     }
+}
+
+/**
+ * Turns each suggestion that has a line into an inline comment, for the files the summary comment shows.
+ * @param {AIReviewResult[]} reviews
+ * @returns {InlineComment[]}
+ */
+function formatInlineComments(reviews) {
+    return reviews.filter(shouldIncludeReview).flatMap((review) => (
+        review.suggestions.flatMap((suggestion) => (
+            suggestion.line === undefined
+                ? []
+                : [{ path: review.filename, line: suggestion.line, body: formatSuggestionLabel(suggestion) }]
+        ))
+    ));
 }
 
 /**
@@ -516,6 +532,7 @@ function extractFindingsFromText(text) {
 
 module.exports = {
     formatReviewsAsMarkdown,
+    formatInlineComments,
     getSeverityEmoji,
     parsePreviousFindings,
     parseReviewedHeadSha,

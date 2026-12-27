@@ -92,6 +92,23 @@
  */
 
 /**
+ * One finding placed on a new-side line of the pull request diff.
+ * @typedef {object} InlineComment
+ * @property {string} path
+ * @property {number} line
+ * @property {string} body
+ */
+
+/**
+ * The fields of a GitHub pull request review this app reads.
+ * @typedef {object} GitHubReview
+ * @property {number} id
+ * @property {string} body
+ * @property {string | null} commit_id
+ * @property {{login?: string, type?: string} | null} user
+ */
+
+/**
  * One added or deleted line from a unified diff, numbered on its own side.
  * @typedef {object} DiffLine
  * @property {number} lineNumber
