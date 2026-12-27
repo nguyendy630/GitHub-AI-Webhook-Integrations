@@ -5,15 +5,16 @@
         "dev": "nodemon ./src/server.js",
         "prod": "node ./src/server.js",
         "test": "jest",
-        "lint": "eslint ."
+        "test:coverage": "jest --coverage",
+        "lint": "eslint .",
+        "typecheck": "tsc -p .",
+        "check": "npm run lint && npm run typecheck && npm run test:coverage"
     },
     "keywords": [],
     "author": "",
     "license": "ISC",
     "dependencies": {
-        "@ngrok/ngrok": "^1.7.0",
         "@octokit/rest": "^22.0.1",
-        "@octokit/webhooks": "^14.2.0",
         "bullmq": "^5.79.1",
         "dotenv": "^17.2.3",
         "express": "^5.2.1",
@@ -22,9 +23,31 @@
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",
+        "@types/node": "^24.19.5",
         "eslint": "^10.10.0",
+        "globals": "^17.15.1",
         "jest": "^30.4.2",
-        "nodemon": "^3.1.11"
+        "nodemon": "^3.1.11",
+        "typescript": "^7.1.2"
     },
-    "description": ""
+    "description": "",
+    "jest": {
+        "setupFiles": [
+            "<rootDir>/tests/setupEnv.js"
+        ],
+        "roots": [
+            "<rootDir>/tests"
+        ],
+        "collectCoverageFrom": [
+            "src/**/*.js"
+        ],
+        "coverageThreshold": {
+            "global": {
+                "statements": 91,
+                "branches": 91,
+                "functions": 89,
+                "lines": 92
+            }
+        }
+    }
 }

@@ -31,7 +31,7 @@ Harm: a reviewer reads an AI comment for the previous commit, or a newer "no iss
 - Worker count: 2, matching `concurrency: 2` on the BullMQ worker
 - One head move
 
-Sync commit: `953ec4d78d9796d3e8f43c48a906d3fc0cff3288`
+Sync commit: `c459599041b7af3231eeb368da8284f0c23a93d2`
 
 Move that commit forward only after you confirm this model still describes `processReview` at the new commit.
 

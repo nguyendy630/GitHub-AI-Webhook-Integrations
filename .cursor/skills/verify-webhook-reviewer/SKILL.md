@@ -26,7 +26,7 @@ Environment:
 
 - `GH_WEBHOOK` signs verification requests. If unset, launch generates a random secret for that run and stores it in the run state file.
 - Launch binds the HTTP server with `HOST=127.0.0.1`. Doctor inspects the listen addresses and fails if the verification port is not loopback-only, or if it cannot confirm that bind.
-- `GH_TOKEN` and `OPENAI_API_KEY` are required for process start because `GithubService` and `AIReviewer` throw without them. Launch uses dummy values `verify-dummy-token` and `verify-dummy-key` by default, even when real credentials are present in the ambient environment. Dummy credentials can prove ingress, signature checks, ping handling, and enqueue. They cannot prove a live GitHub review comment.
+- `GH_TOKEN` and `OPENAI_API_KEY` are required for process start because `src/config.js` throws without them. Launch uses dummy values `verify-dummy-token` and `verify-dummy-key` by default, even when real credentials are present in the ambient environment. Dummy credentials can prove ingress, signature checks, ping handling, and enqueue. They cannot prove a live GitHub review comment.
 - Set `VERIFY_USE_REAL_CREDENTIALS=1` only for live comment proof. That mode requires ambient `GH_TOKEN` and `OPENAI_API_KEY`.
 - `REDIS_URL` is ignored during launch. Each run gets its own Redis.
 

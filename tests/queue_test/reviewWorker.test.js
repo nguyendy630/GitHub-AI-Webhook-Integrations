@@ -14,7 +14,7 @@ jest.mock("bullmq", () => ({
         return { on: jest.fn() };
     },
 }));
-jest.mock("../../src/queue/redisConnection", () => ({ connection: { host: "localhost", port: 6379 } }));
+jest.mock("../../src/config", () => ({ config: { redis: { host: "localhost", port: 6379 } } }));
 jest.mock("../../src/services/services", () => ({
     getPRFiles: mockGetPRFiles,
     getPullRequest: mockGetPullRequest,
@@ -22,10 +22,10 @@ jest.mock("../../src/services/services", () => ({
     findExistingReviewComment: mockFindExistingReviewComment,
 }));
 jest.mock("../../src/services/diffParser", () => ({ analyzeDiff: mockAnalyzeDiff }));
-jest.mock("../../src/services/aiReviewer", () => jest.fn().mockImplementation(() => ({
+jest.mock("../../src/services/aiReviewer", () => ({
     shouldReviewFile: mockShouldReviewFile,
     reviewCode: mockReviewCode,
-})));
+}));
 jest.mock("../../src/utils/commentFormatter", () => {
     const actual = jest.requireActual("../../src/utils/commentFormatter");
     return {
@@ -439,6 +439,60 @@ describe("reviewWorker", () => {
         await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
 
         expect(mockPostPRComment).not.toHaveBeenCalled();
+    });
+
+    it("keeps previous findings open when the re-review of that file fails", async () => {
+        const previousComment = [
+            "<!-- ai-code-review -->",
+            "<details>",
+            "<summary><strong>🔴 src/auth.js</strong> — HIGH (❌ Rejected)</summary>",
+            " - 🚫 Blocking: Use bcrypt for password hashing",
+            "</details>",
+        ].join("\n");
+        mockFindExistingReviewComment.mockResolvedValue({ id: 44, body: previousComment, updated_at: "t1" });
+        mockGetPRFiles.mockResolvedValue([{ filename: "src/auth.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockRejectedValue(new Error("AI unavailable"));
+        mockFormatReviewsAsMarkdown.mockReturnValue("still open");
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith([
+            expect.objectContaining({
+                filename: "src/auth.js",
+                stillOpenFindings: [expect.objectContaining({ text: "Use bcrypt for password hashing" })],
+            }),
+        ], { headSha: "sha-current" });
+        expect(mockPostPRComment).toHaveBeenCalledWith(
+            "me", "project", 2, expect.stringContaining("1 file(s) could not be reviewed"),
+        );
+    });
+
+    it("does not overwrite a comment another job created while this one ran", async () => {
+        const { withReviewedHeadSha } = jest.requireActual("../../src/utils/commentFormatter");
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("older review");
+        mockFindExistingReviewComment
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ id: 45, body: withReviewedHeadSha("same head", "sha-current") });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).not.toHaveBeenCalled();
+    });
+
+    it("replaces a recreated comment that was written for an older head", async () => {
+        const { withReviewedHeadSha } = jest.requireActual("../../src/utils/commentFormatter");
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("current review");
+        mockFindExistingReviewComment
+            .mockResolvedValueOnce({ id: 44, body: "old" })
+            .mockResolvedValueOnce({ id: 45, body: withReviewedHeadSha("stale", "sha-old") });
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockPostPRComment).toHaveBeenCalledWith("me", "project", 2, "current review");
     });
 
     it("does not overwrite a newer review when the PR head moved", async () => {

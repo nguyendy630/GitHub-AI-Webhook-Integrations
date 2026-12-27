@@ -17,8 +17,8 @@ Module._load = function patchedLoad(request) {
     if (request === "bullmq") {
         return { Worker: function Worker() { return { on() {} }; } };
     }
-    if (request === "./redisConnection" || request.endsWith("/queue/redisConnection")) {
-        return { connection: { host: "localhost", port: 6379 } };
+    if (request === "../config" || request.endsWith("/src/config")) {
+        return { config: { redis: { host: "localhost", port: 6379 } } };
     }
     if (request === "../services/services" || request.endsWith("/services/services")) {
         return {
@@ -34,11 +34,9 @@ Module._load = function patchedLoad(request) {
         return { analyzeDiff: () => ({}) };
     }
     if (request === "../services/aiReviewer" || request.endsWith("/services/aiReviewer")) {
-        return class AIReviewer {
-            shouldReviewFile() { return true; }
-            async reviewCode(file) {
-                return { filename: file.filename, severity: "high", reviewedHead: currentHead };
-            }
+        return {
+            shouldReviewFile: () => true,
+            reviewCode: async (file) => ({ filename: file.filename, severity: "high", reviewedHead: currentHead }),
         };
     }
     if (request === "../utils/commentFormatter" || request.endsWith("/utils/commentFormatter")) {

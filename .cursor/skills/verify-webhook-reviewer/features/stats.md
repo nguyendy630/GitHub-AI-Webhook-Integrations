@@ -23,5 +23,5 @@ Preconditions:
 
 ## Gotchas
 
-- `src/webhooks/handler.js` keeps in-memory `eventStats`, but `/stats` does not read them. Do not expect ping or pull_request counts in this response.
+- The server keeps no event counts. Do not expect ping or pull_request counts in this response.
 - A future stats implementation should change this feature file in the same change.

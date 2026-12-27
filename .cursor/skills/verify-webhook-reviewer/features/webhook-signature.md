@@ -29,5 +29,5 @@ Preconditions:
 ## Gotchas
 
 - `--bad-signature` sends `sha256=deadbeef`, which is intentionally invalid.
-- A rejected `pull_request` must not create `bull:pr-review:1` or a later job id. Compare Redis keys before and after.
+- A rejected `pull_request` must not create a `bull:pr-review:<owner>/<repo>#<number>@<head sha>` job key. Compare Redis keys before and after.
 - Do not treat a 401 as success unless the body says the signature was invalid and the log shows the request was not processed.
