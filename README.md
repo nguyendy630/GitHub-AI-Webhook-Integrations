@@ -1,6 +1,6 @@
 # GitHub AI webhook integrations
 
-This server reviews GitHub pull requests with OpenAI. When a pull request is opened, reopened, or updated, the server reviews each changed file and posts one summary comment on the pull request. A later push updates the same comment.
+This server reviews GitHub pull requests with OpenAI. When a pull request is opened, reopened, or updated, the server reviews each changed file and posts one summary comment on the pull request. Findings about a specific line also appear on that line, in one pull request review per commit. A later push updates the same summary comment.
 
 ## Set up
 

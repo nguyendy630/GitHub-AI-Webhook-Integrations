@@ -1,6 +1,6 @@
 # Agent guide
 
-This server receives GitHub pull request webhooks, reviews the changed files with OpenAI, and posts one summary comment on the pull request.
+This server receives GitHub pull request webhooks, reviews the changed files with OpenAI, and posts one summary comment on the pull request, plus one review with inline comments per commit when findings have a line.
 
 ## Commands
 
@@ -21,13 +21,13 @@ The modules are listed in request order. [docs/github-webhook-data-flow.md](docs
 | `src/webhooks/verifySignature.js` | HMAC check over the raw request body. |
 | `src/webhooks/handler.js` | Routes events and enqueues one review job per pull request head commit. |
 | `src/queue/reviewQueue.js` | BullMQ producer and retry policy. |
-| `src/queue/reviewWorker.js` | BullMQ consumer. Reads previous findings, then runs fetch, filter, analyze, review, format, and post. |
-| `src/services/services.js` | GitHub REST calls. Creates or updates the single marked review comment. |
+| `src/queue/reviewWorker.js` | BullMQ consumer. Reads previous findings, then runs fetch, filter, analyze, review, format, and post. Posts the inline review before the summary comment. |
+| `src/services/services.js` | GitHub REST calls. Creates or updates the single marked review comment, and creates one marked inline review per commit. |
 | `src/services/octokitClient.js` | Loads the ESM-only `@octokit/rest` client. |
 | `src/services/diffParser.js` | Parses a unified diff patch into added lines, deleted lines, and language facts. |
 | `src/services/aiReviewer.js` | Calls OpenAI and parses the reply into a review result. |
 | `src/services/reviewPrompt.js` | The prompt text sent to the model. |
-| `src/utils/commentFormatter.js` | Renders review results as the Markdown comment, and reads previous findings back from it. |
+| `src/utils/commentFormatter.js` | Renders review results as the Markdown comment and the inline comments, and reads previous findings back from it. |
 | `src/config.js` | The only reader of environment variables, and the list of them. |
 | `src/types.js` | JSDoc types for data that crosses a module boundary. |
 
@@ -39,4 +39,4 @@ No tool checks these rules. Apply them when you change the code.
 - Test pipeline behavior in `tests/pipeline_test/reviewPipeline.test.js`. That test fakes only Redis, OpenAI, and GitHub, and runs the code in `src/` between them. Assert what GitHub receives, not which internal function ran.
 - Keep worker side effects safe to repeat. A job can run up to 3 times, and GitHub can redeliver a webhook. A new side effect must converge on one end state, the way `postPRComment()` updates the existing marked comment.
 - Put prompt changes only in `src/services/reviewPrompt.js`. In the pull request, say how the change affects the verdict and the token cost. `.github/CODEOWNERS` sends that file, and the other high-risk paths it lists, to the owner.
-- Verify behavior with the skills in `.agents/skills/`. After you change the server, webhook, or queue producer code, follow `.agents/skills/verify-webhook-reviewer/SKILL.md`. After you change `src/queue/reviewWorker.js` or `postPRComment()`, follow `.agents/skills/verify-stale-review/SKILL.md`. Claude Code reads skills only from `.claude/skills/`, so link each new skill there.
+- Verify behavior with the skills in `.agents/skills/`. After you change the server, webhook, or queue producer code, follow `.agents/skills/verify-webhook-reviewer/SKILL.md`. After you change `src/queue/reviewWorker.js`, `ensureInlineReview()`, or `postPRComment()`, follow `.agents/skills/verify-stale-review/SKILL.md`. Claude Code reads skills only from `.claude/skills/`, so link each new skill there.
