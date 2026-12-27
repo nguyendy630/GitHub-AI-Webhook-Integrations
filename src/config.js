@@ -8,6 +8,7 @@ const REQUIRED = {
 };
 
 const DEFAULT_REDIS_URL = "redis://localhost:6379";
+const DEFAULT_GITHUB_API_URL = "https://api.github.com";
 const DEFAULT_REVIEW_MODEL = "gpt-5.4-nano";
 const ALLOWED_REDIS_PROTOCOLS = new Set(["redis:", "rediss:"]);
 
@@ -95,6 +96,7 @@ function parseConfig(env) {
         logLevel: optional(env, "LOG_LEVEL") || "info",
         githubWebhookSecret: /** @type {string} */ (optional(env, REQUIRED.githubWebhookSecret)),
         githubToken: /** @type {string} */ (optional(env, REQUIRED.githubToken)),
+        githubApiUrl: optional(env, "GH_API_URL") || DEFAULT_GITHUB_API_URL,
         githubBotLogin: optional(env, "GH_BOT_LOGIN"),
         openaiApiKey: /** @type {string} */ (optional(env, REQUIRED.openaiApiKey)),
         reviewModel: optional(env, "REVIEW_MODEL") || DEFAULT_REVIEW_MODEL,
