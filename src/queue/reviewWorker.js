@@ -1,12 +1,10 @@
 const { Worker } = require("bullmq");
-const { connection } = require("./redisConnection");
+const { config } = require("../config");
 const logger = require("../utils/logger");
 
 const services = require("../services/services");
 const diffParser = require("../services/diffParser");
-const AIReviewer = require("../services/aiReviewer");
-
-const aiReviewer = new AIReviewer();
+const aiReviewer = require("../services/aiReviewer");
 const {
     formatReviewsAsMarkdown,
     parsePreviousFindings,
@@ -15,7 +13,14 @@ const {
 } = require("../utils/commentFormatter");
 const MAX_COMMENT_LENGTH = 60000;
 const NO_ISSUES_COMMENT = "## 🤖 AI Code Review\n\nNo issues found in the latest review.";
+// Review jobs in flight, keyed by PR, so overlapping jobs read the latest comment.
 const prReviewLocks = new Map();
+
+/** @typedef {import("../types").AIReviewResult} AIReviewResult */
+/** @typedef {import("../types").PRFile} PRFile */
+/** @typedef {import("../types").PreviousFinding} PreviousFinding */
+/** @typedef {import("../types").PreviousFindingsByFile} PreviousFindingsByFile */
+/** @typedef {import("../types").GitHubComment} GitHubComment */
 
 function validateJobData(data) {
     if (
@@ -28,6 +33,25 @@ function validateJobData(data) {
     }
 }
 
+/**
+ * @param {PRFile} file
+ * @returns {file is PRFile & {patch: string}}
+ */
+function isReviewableFile(file) {
+    return Boolean(
+        file &&
+        typeof file.filename === "string" && file.filename.trim() &&
+        typeof file.patch === "string" && file.patch.length > 0
+    );
+}
+
+/**
+ * A file whose previous findings could not be re-checked keeps them open.
+ * @param {string} filename
+ * @param {PreviousFinding[]} findings
+ * @param {string} [summary]
+ * @returns {AIReviewResult}
+ */
 function buildStillOpenReview(filename, findings, summary) {
     return {
         filename,
@@ -38,15 +62,21 @@ function buildStillOpenReview(filename, findings, summary) {
         approved: false,
         isReReview: true,
         fixedFindings: [],
-        stillOpenFindings: findings,
+        stillOpenFindings: findings.map((finding) => ({ ...finding, status: "still_present" })),
     };
 }
 
-function buildFixedReview(filename, findings, summary) {
+/**
+ * A file that left the pull request takes its previous findings with it.
+ * @param {string} filename
+ * @param {PreviousFinding[]} findings
+ * @returns {AIReviewResult}
+ */
+function buildFixedReview(filename, findings) {
     return {
         filename,
         severity: "none",
-        summary: summary || "This file is no longer in the pull request.",
+        summary: "This file is no longer in the pull request.",
         suggestions: [],
         securityFlags: [],
         approved: true,
@@ -56,30 +86,27 @@ function buildFixedReview(filename, findings, summary) {
     };
 }
 
+/**
+ * Looks up a file's previous findings, following a rename to its old path.
+ * @param {PreviousFindingsByFile} previousFindingsByFile
+ * @param {PRFile} file
+ * @returns {PreviousFinding[]}
+ */
 function getPreviousFindingsForFile(previousFindingsByFile, file) {
-    if (!file) {
-        return [];
+    const current = previousFindingsByFile[file.filename];
+    if (current && current.length > 0) {
+        return current;
     }
 
-    if (Array.isArray(previousFindingsByFile[file.filename]) && previousFindingsByFile[file.filename].length > 0) {
-        return previousFindingsByFile[file.filename];
-    }
-
-    if (
-        typeof file.previousFilename === "string" &&
-        Array.isArray(previousFindingsByFile[file.previousFilename]) &&
-        previousFindingsByFile[file.previousFilename].length > 0
-    ) {
-        return previousFindingsByFile[file.previousFilename];
-    }
-
-    return [];
+    const renamedFrom = file.previousFilename ? previousFindingsByFile[file.previousFilename] : undefined;
+    return renamedFrom && renamedFrom.length > 0 ? renamedFrom : [];
 }
 
-function fileHasPreviousFindings(previousFindingsByFile, file) {
-    return getPreviousFindingsForFile(previousFindingsByFile, file).length > 0;
-}
-
+/**
+ * @param {GitHubComment | null} previousComment
+ * @param {GitHubComment | null} latestComment
+ * @returns {boolean}
+ */
 function commentSnapshotChanged(previousComment, latestComment) {
     // A deleted comment should be recreated instead of dropping the review.
     if (!latestComment) {
@@ -97,16 +124,20 @@ function commentSnapshotChanged(previousComment, latestComment) {
     return previousComment.body !== latestComment.body;
 }
 
-function markReviewedFilenames(reviewedFilenames, file) {
-    if (!file) {
-        return;
-    }
-    if (typeof file.filename === "string") {
-        reviewedFilenames.add(file.filename);
-    }
-    if (typeof file.previousFilename === "string") {
-        reviewedFilenames.add(file.previousFilename);
-    }
+/**
+ * Both paths of a renamed file count as covered.
+ * @param {PRFile[]} files
+ * @returns {Set<string>}
+ */
+function filenamesOf(files) {
+    const names = new Set();
+    files.forEach((file) => {
+        names.add(file.filename);
+        if (file.previousFilename) {
+            names.add(file.previousFilename);
+        }
+    });
+    return names;
 }
 
 function limitCommentLength(commentBody) {
@@ -158,13 +189,10 @@ async function processReview(job) {
             throw new Error("GitHub returned an invalid PR files response.");
         }
 
-        const validFiles = files.filter(file => (
-            file &&
-            typeof file.filename === "string" && file.filename.trim() &&
-            typeof file.patch === "string" && file.patch.length > 0
-        ));
+        const validFiles = files.filter(isReviewableFile);
+        // A file with previous findings is re-checked even when it would otherwise be skipped.
         const filesToReview = validFiles.filter(file => (
-            aiReviewer.shouldReviewFile(file) || fileHasPreviousFindings(previousFindingsByFile, file)
+            aiReviewer.shouldReviewFile(file) || getPreviousFindingsForFile(previousFindingsByFile, file).length > 0
         ));
 
         logger.info("Files selected for review", {
@@ -177,6 +205,7 @@ async function processReview(job) {
         });
 
         let commentBody = "";
+        /** @type {AIReviewResult[]} */
         const reviews = [];
         let failedCount = 0;
 
@@ -196,7 +225,7 @@ async function processReview(job) {
                 const file = filesToReview[index];
                 const previousFindings = getPreviousFindingsForFile(previousFindingsByFile, file);
 
-                if (result.status === "fulfilled" && result.value && !result.value.reviewFailed) {
+                if (result.status === "fulfilled" && !result.value.reviewFailed) {
                     reviews.push(result.value);
                     return;
                 }
@@ -215,13 +244,12 @@ async function processReview(job) {
             });
         }
 
-        const reviewedFilenames = new Set();
-        filesToReview.forEach((file) => markReviewedFilenames(reviewedFilenames, file));
-        const currentPrFilenames = new Set();
-        files.forEach((file) => markReviewedFilenames(currentPrFilenames, file));
+        // Previous findings on files not re-reviewed: fixed if the file left the PR, else still open.
+        const reviewedFilenames = filenamesOf(filesToReview);
+        const currentPrFilenames = filenamesOf(files);
 
         Object.entries(previousFindingsByFile).forEach(([filename, findings]) => {
-            if (reviewedFilenames.has(filename) || !Array.isArray(findings) || findings.length === 0) {
+            if (reviewedFilenames.has(filename) || findings.length === 0) {
                 return;
             }
 
@@ -304,7 +332,7 @@ async function processReview(job) {
 }
 
 const worker = new Worker("pr-review", processReview, {
-    connection,
+    connection: config.redis,
     concurrency: 2,
     limiter: {
         max: 100,
@@ -318,12 +346,11 @@ worker.on("completed", (job) => {
 
 worker.on("failed", (job, error) => {
     logger.error("Review job failed", {
-        jobId: job.id,
-        pr: job.data.prNumber,
-        attempt: job.attemptsMade,
+        jobId: job?.id,
+        pr: job?.data.prNumber,
+        attempt: job?.attemptsMade,
         error: error.message,
     });
 });
 
-module.exports = worker;
-module.exports.processReview = processReview;
+module.exports = { worker, processReview };
