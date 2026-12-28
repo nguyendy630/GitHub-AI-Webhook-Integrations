@@ -62,6 +62,51 @@ async function getPullRequest(owner, repo, prNumber) {
         throw error;
     }
 }
+/**
+ * Gets the commit subjects (first message line) of a pull request, oldest first.
+ * @param {string} owner
+ * @param {string} repo
+ * @param {number} prNumber
+ * @returns {Promise<string[]>}
+ */
+async function getPRCommits(owner, repo, prNumber) {
+    const octokit = await getOctokit();
+    try {
+        const subjects = [];
+        let page = 1;
+
+        while (true) {
+            const { data } = await octokit.rest.pulls.listCommits({
+                owner,
+                repo,
+                pull_number: prNumber,
+                per_page: ITEMS_PER_PAGE,
+                page,
+            });
+
+            if (!Array.isArray(data) || data.length === 0) {
+                break;
+            }
+
+            data.forEach((entry) => {
+                const subject = String(entry.commit.message).split("\n")[0].trim();
+                if (subject) {
+                    subjects.push(subject);
+                }
+            });
+
+            if (data.length < ITEMS_PER_PAGE) {
+                break;
+            }
+            page += 1;
+        }
+
+        return subjects;
+    } catch (error) {
+        logger.error("Error fetching PR commits", { error: error.message, owner, repo, prNumber });
+        throw error;
+    }
+}
 
 /**
  * Gets file changes for given pull request.
@@ -518,6 +563,7 @@ async function ensureInlineReview(owner, repo, prNumber, commitSha, comments) {
 module.exports = {
     getPullRequest,
     getPRFiles,
+    getPRCommits,
     getAuthenticatedLogin,
     findExistingReviewComment,
     postPRComment,

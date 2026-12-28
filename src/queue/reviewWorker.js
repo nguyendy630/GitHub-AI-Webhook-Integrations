@@ -205,6 +205,22 @@ async function processReview(job) {
             skippedInvalid: files.length - validFiles.length,
         });
 
+        /** @type {import("../types").ReviewIntent | undefined} */
+        let intent;
+        if (filesToReview.length > 0) {
+            try {
+                const commitSubjects = await services.getPRCommits(owner, repo, prNumber);
+                intent = { title: pullRequest && pullRequest.title, commitSubjects };
+            } catch (error) {
+                logger.warn("Could not fetch PR commits; reviewing without them", {
+                    jobId: job.id,
+                    pr: prNumber,
+                    repo,
+                    error: error.message,
+                });
+            }
+        }
+
         let commentBody = "";
         /** @type {AIReviewResult[]} */
         const reviews = [];
@@ -217,7 +233,7 @@ async function processReview(job) {
             const reviewPromises = filesToReview.map(async (file) => {
                 const analysis = diffParser.analyzeDiff(file.patch, file.filename);
                 const previousFindings = getPreviousFindingsForFile(previousFindingsByFile, file);
-                return aiReviewer.reviewCode(file, analysis, previousFindings);
+                return aiReviewer.reviewCode(file, analysis, previousFindings, intent);
             });
 
             const results = await Promise.allSettled(reviewPromises);

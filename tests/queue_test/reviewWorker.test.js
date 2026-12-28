@@ -1,5 +1,6 @@
 const mockWorkerConstructor = jest.fn();
 const mockGetPRFiles = jest.fn();
+const mockGetPRCommits = jest.fn();
 const mockGetPullRequest = jest.fn();
 const mockPostPRComment = jest.fn();
 const mockFindExistingReviewComment = jest.fn();
@@ -17,6 +18,7 @@ jest.mock("bullmq", () => ({
 jest.mock("../../src/config", () => ({ config: { redis: { host: "localhost", port: 6379 } } }));
 jest.mock("../../src/services/services", () => ({
     getPRFiles: mockGetPRFiles,
+    getPRCommits: mockGetPRCommits,
     getPullRequest: mockGetPullRequest,
     postPRComment: mockPostPRComment,
     findExistingReviewComment: mockFindExistingReviewComment,
@@ -50,6 +52,7 @@ describe("reviewWorker", () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        mockGetPRCommits.mockResolvedValue(["feat: x"]);
         mockShouldReviewFile.mockReturnValue(true);
         mockAnalyzeDiff.mockReturnValue({});
         mockFindExistingReviewComment.mockResolvedValue(null);
@@ -68,6 +71,18 @@ describe("reviewWorker", () => {
         await expect(processReview({ id: "1", data: { owner: "me" } })).rejects.toThrow("Invalid review job data");
         expect(mockGetPRFiles).not.toHaveBeenCalled();
         expect(mockGetPullRequest).not.toHaveBeenCalled();
+    });
+
+    it("reviews without commit context when fetching commits fails", async () => {
+        mockGetPRCommits.mockRejectedValue(new Error("boom"));
+        mockGetPRFiles.mockResolvedValue([{ filename: "good.js", patch: "+ok", additions: 1 }]);
+        mockReviewCode.mockResolvedValue({ filename: "good.js", severity: "high" });
+        mockFormatReviewsAsMarkdown.mockReturnValue("## 🤖 AI Code Review");
+
+        await processReview({ id: "1", data: { owner: "me", repo: "project", prNumber: 2 } });
+
+        expect(mockReviewCode).toHaveBeenCalledWith(expect.anything(), {}, [], undefined);
+        expect(mockPostPRComment).toHaveBeenCalled();
     });
 
     it("does not post when no valid files are selected", async () => {
@@ -112,6 +127,7 @@ describe("reviewWorker", () => {
             files[0],
             {},
             [],
+            { commitSubjects: ["feat: x"] },
         );
         expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith(
             [{ filename: "good.js", severity: "high" }],
@@ -221,6 +237,7 @@ describe("reviewWorker", () => {
                 { text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true },
                 { text: "Hardcoded credentials", kind: "security", blocking: false },
             ],
+            { commitSubjects: ["feat: x"] },
         );
         expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith(
             [{ filename: "src/auth.js", severity: "medium", isReReview: true }],
@@ -250,6 +267,7 @@ describe("reviewWorker", () => {
             { filename: "src/auth.js", patch: "-old", additions: 0 },
             {},
             [{ text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true }],
+            { commitSubjects: ["feat: x"] },
         );
     });
 
@@ -279,6 +297,7 @@ describe("reviewWorker", () => {
             expect.objectContaining({ filename: "src/auth.js", previousFilename: "src/old-auth.js" }),
             {},
             [{ text: "Use bcrypt for password hashing", kind: "suggestion", blocking: true }],
+            { commitSubjects: ["feat: x"] },
         );
         expect(mockFormatReviewsAsMarkdown).toHaveBeenCalledWith(
             [{ filename: "src/auth.js", severity: "medium", isReReview: true }],
