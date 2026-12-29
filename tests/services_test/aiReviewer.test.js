@@ -39,6 +39,34 @@ describe("buildReviewPrompt", () => {
     });
 });
 
+describe("buildReviewPrompt intent", () => {
+    const file = { filename: "src/auth.js", patch: "+x" };
+    const analysis = {};
+
+    it("omits the intent block without commits or a title", () => {
+        expect(buildReviewPrompt(file, analysis)).not.toContain("## Intent:");
+        expect(buildReviewPrompt(file, analysis, [], { commitSubjects: [] })).not.toContain("## Intent:");
+    });
+
+    it("lists the title and commit subjects", () => {
+        const prompt = buildReviewPrompt(file, analysis, [], { title: "Add login", commitSubjects: ["feat: login", "fix: typo"] });
+
+        expect(prompt).toContain("## Intent:");
+        expect(prompt).toContain("Pull request title: Add login");
+        expect(prompt).toContain("- feat: login");
+        expect(prompt).toContain("- fix: typo");
+    });
+
+    it("caps the block so a large PR cannot blow up the prompt", () => {
+        const commitSubjects = Array.from({ length: 500 }, (_, i) => `commit number ${i}`);
+        const prompt = buildReviewPrompt(file, analysis, [], { commitSubjects });
+
+        expect(prompt).toContain("- commit number 0");
+        expect(prompt).not.toContain("commit number 499");
+        expect(prompt).toContain("(truncated)");
+    });
+});
+
 describe("buildReviewPrompt suggestion lines", () => {
     const file = { filename: "src/auth.js", patch: "@@ -0,0 +1 @@\n+hashPassword()" };
     const analysis = { addedLines: [{ lineNumber: 1, content: "hashPassword()" }] };

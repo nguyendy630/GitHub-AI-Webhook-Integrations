@@ -40,11 +40,12 @@ logger.info("AIReviewer initialized.", { model: config.reviewModel });
  * @param {PRFile & {patch: string}} file
  * @param {object} analysis
  * @param {PreviousFinding[]} [previousFindings]
+ * @param {import("../types").ReviewIntent} [intent]
  * @returns {Promise<AIReviewResult>}
  */
-async function reviewCode(file, analysis, previousFindings = []) {
+async function reviewCode(file, analysis, previousFindings = [], intent) {
     try {
-        const prompt = buildReviewPrompt(file, analysis, previousFindings);
+        const prompt = buildReviewPrompt(file, analysis, previousFindings, intent);
 
         const response = await client.responses.create({
             model: config.reviewModel,

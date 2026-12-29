@@ -43,6 +43,8 @@ function createFakeGitHub() {
     const state = {
         headSha: "sha-1",
         files: [],
+        commits: [{ commit: { message: "Add parser\n\nLong body" } }],
+        commitsError: null,
         comments: [],
         reviews: [],
         nextId: 100,
@@ -70,6 +72,10 @@ function createFakeGitHub() {
         rest: {
             pulls: {
                 listFiles: async ({ page }) => ({ status: 200, data: page === 1 ? state.files : [] }),
+                listCommits: async ({ page }) => {
+                    if (state.commitsError) throw new Error(state.commitsError);
+                    return { data: page === 1 ? state.commits : [] };
+                },
             },
         },
         issues: {
@@ -157,6 +163,33 @@ describe("review pipeline (webhook -> queue -> worker -> GitHub)", () => {
         expect(comments).toHaveLength(1);
         expect(comments[0].body).toContain("src/parser.js");
         expect(comments[0].body).toContain("Off-by-one risk");
+    });
+
+    it("sends the PR title and commit subjects to the model as the change's intent", async () => {
+        github.state.commits = [
+            { commit: { message: "Add parser\n\nLong body" } },
+            { commit: { message: "Fix off-by-one" } },
+        ];
+        aiReplies({ severity: "none", summary: "ok" });
+
+        await runJob((await deliver("pull_request", pullRequestEvent("opened")))[0]);
+
+        const prompt = mockCreateResponse.mock.calls[0][0].input;
+        expect(prompt).toContain("## Intent:");
+        expect(prompt).toContain("Pull request title: t");
+        expect(prompt).toContain("- Add parser");
+        expect(prompt).toContain("- Fix off-by-one");
+        expect(prompt).not.toContain("Long body");
+    });
+
+    it("still reviews, without an intent block, when the commits cannot be fetched", async () => {
+        github.state.commitsError = "GitHub is down";
+        aiReplies({ severity: "medium", summary: "Off-by-one risk", suggestions: [{ text: "Start at 0", blocking: true }] });
+
+        await runJob((await deliver("pull_request", pullRequestEvent("opened")))[0]);
+
+        expect(mockCreateResponse.mock.calls[0][0].input).not.toContain("Commit subjects:");
+        expect(botReviewComments(github.state)).toHaveLength(1);
     });
 
     it("does not enqueue anything for ignored PR actions or other events", async () => {

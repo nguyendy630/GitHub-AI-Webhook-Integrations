@@ -27,6 +27,7 @@ function createOctokitMock() {
         rest: {
             pulls: {
                 listFiles: jest.fn(),
+                listCommits: jest.fn(),
             },
         },
     };
@@ -345,6 +346,26 @@ describe("services review comments", () => {
         expect(octokit.rest.pulls.listFiles).toHaveBeenCalledTimes(2);
         expect(files).toHaveLength(101);
         expect(files[100].filename).toBe("later.js");
+    });
+
+    it("returns commit subjects, dropping message bodies, across pages", async () => {
+        const firstPage = Array.from({ length: 100 }, (_, index) => ({ commit: { message: `commit ${index}\n\nbody` } }));
+        octokit.rest.pulls.listCommits
+            .mockResolvedValueOnce({ data: firstPage })
+            .mockResolvedValueOnce({ data: [{ commit: { message: "last one" } }] });
+
+        const subjects = await services.getPRCommits("me", "project", 2);
+
+        expect(octokit.rest.pulls.listCommits).toHaveBeenCalledWith(expect.objectContaining({ owner: "me", repo: "project", pull_number: 2, page: 2 }));
+        expect(subjects).toHaveLength(101);
+        expect(subjects[0]).toBe("commit 0");
+        expect(subjects[100]).toBe("last one");
+    });
+
+    it("rethrows when listing commits fails", async () => {
+        octokit.rest.pulls.listCommits.mockRejectedValue(new Error("boom"));
+
+        await expect(services.getPRCommits("me", "project", 2)).rejects.toThrow("boom");
     });
 
     it("finds this bot's inline review for the commit beyond the first page", async () => {

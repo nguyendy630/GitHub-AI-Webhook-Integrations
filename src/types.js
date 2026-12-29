@@ -50,6 +50,13 @@
  */
 
 /**
+ * What the author says the change is for, passed to the review prompt.
+ * @typedef {object} ReviewIntent
+ * @property {string} [title] The pull request title.
+ * @property {string[]} commitSubjects Commit subjects, oldest first. May be empty.
+ */
+
+/**
  * A changed file as returned by services getPRFiles().
  * @typedef {object} PRFile
  * @property {string} filename
