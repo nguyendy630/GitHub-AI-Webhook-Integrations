@@ -15,6 +15,7 @@
 
 # Gates: CI, lint rules, review routing, agent permissions
 /.github/workflows/             @nguyendy630
+/.github/ai-review/             @nguyendy630
 /.github/CODEOWNERS             @nguyendy630
 /eslint.config.js               @nguyendy630
 /.claude/settings.json          @nguyendy630
