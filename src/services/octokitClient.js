@@ -10,7 +10,10 @@ let octokitPromise = null;
  */
 function getOctokit() {
     if (!octokitPromise) {
-        octokitPromise = import("@octokit/rest").then(({ Octokit }) => new Octokit({ auth: config.githubToken }));
+        octokitPromise = import("@octokit/rest").then(({ Octokit }) => new Octokit({
+            auth: config.githubToken,
+            baseUrl: config.githubApiUrl,
+        }));
     }
     return octokitPromise;
 }

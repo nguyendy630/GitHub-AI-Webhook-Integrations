@@ -1,6 +1,6 @@
 ---
 name: verify-webhook-reviewer
-description: Drive the GitHub AI webhook reviewer HTTP server the way GitHub and an operator do. Use when proving /health, /stats, webhook signature checks, ping handling, or pull_request enqueue behavior.
+description: Drive the GitHub AI webhook reviewer HTTP server the way GitHub and an operator do. Use when proving /health, /stats, webhook signature checks, ping handling, pull_request enqueue, or the review comment that GitHub ends up with.
 ---
 
 # Verify the webhook reviewer
@@ -75,6 +75,8 @@ Put the helper on PATH or invoke it by repo-relative path. Every command needs t
 `http` prints the method, URL, status, headers, and body. `--sign` computes `X-Hub-Signature-256` with HMAC-SHA256 over the exact `--body` bytes and this run's `GH_WEBHOOK`. `--event` sets `X-GitHub-Event`. Stable handles are the route paths `/health`, `/stats`, and `/api/webhooks`, plus those GitHub headers.
 
 Drive the real HTTP routes. Do not call `webhookHandler.handleEvent` or `reviewQueue.add` directly.
+
+To prove the review comment itself, run whole scenarios against a fake GitHub and OpenAI with `scripts/run-scenario.js`. See [features/review-comment.md](features/review-comment.md).
 
 ## Evidence
 
