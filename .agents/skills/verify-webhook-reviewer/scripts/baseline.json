@@ -1,0 +1,223 @@
+[
+  {
+    "name": "a new pull request gets one summary comment and one inline comment",
+    "steps": [
+      {
+        "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "files": [
+          {
+            "filename": "src/parser.js",
+            "patch": "@@ -1,2 +1,2 @@\n const a = 1;\n-let i = 0;\n+let i = 1;"
+          }
+        ],
+        "modelReply": {
+          "severity": "high",
+          "summary": "Off-by-one risk",
+          "suggestions": [
+            {
+              "text": "Start at 0",
+              "blocking": true,
+              "line": 2
+            }
+          ],
+          "securityFlags": []
+        },
+        "expect": {
+          "httpStatus": 200,
+          "modelCalls": 1,
+          "comments": 1,
+          "commentIncludes": [
+            "src/parser.js",
+            "Off-by-one risk",
+            "Start at 0"
+          ],
+          "inlineLines": [
+            "src/parser.js:2"
+          ],
+          "failedJobs": 0
+        }
+      },
+      {
+        "expect": {
+          "httpStatus": 200,
+          "modelCalls": 0,
+          "comments": 1,
+          "githubWrites": 0
+        }
+      }
+    ]
+  },
+  {
+    "name": "a push that fixes the finding updates the same comment",
+    "steps": [
+      {
+        "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "files": [
+          {
+            "filename": "src/parser.js",
+            "patch": "@@ -1,2 +1,2 @@\n const a = 1;\n-let i = 0;\n+let i = 1;"
+          }
+        ],
+        "modelReply": {
+          "severity": "high",
+          "summary": "Off-by-one risk",
+          "suggestions": [
+            {
+              "text": "Start at 0",
+              "blocking": true,
+              "line": 2
+            }
+          ],
+          "securityFlags": []
+        },
+        "expect": {
+          "comments": 1
+        }
+      },
+      {
+        "action": "synchronize",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "modelReply": {
+          "severity": "none",
+          "summary": "Clean",
+          "suggestions": [],
+          "securityFlags": [],
+          "previousFindings": [
+            {
+              "id": 1,
+              "status": "fixed"
+            }
+          ]
+        },
+        "expect": {
+          "modelCalls": 1,
+          "comments": 1,
+          "commentIncludes": [
+            "Fixed since last review",
+            "Start at 0"
+          ],
+          "commentOmits": [
+            "Off-by-one risk"
+          ],
+          "failedJobs": 0
+        }
+      }
+    ]
+  },
+  {
+    "name": "a review of an outdated head is not posted",
+    "steps": [
+      {
+        "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "files": [
+          {
+            "filename": "src/parser.js",
+            "patch": "@@ -1,2 +1,2 @@\n const a = 1;\n-let i = 0;\n+let i = 1;"
+          }
+        ],
+        "modelReply": {
+          "severity": "high",
+          "summary": "Off-by-one risk",
+          "suggestions": [
+            {
+              "text": "Start at 0",
+              "blocking": true,
+              "line": 2
+            }
+          ],
+          "securityFlags": []
+        },
+        "headShaAfterReview": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expect": {
+          "modelCalls": 1,
+          "comments": 0,
+          "githubWrites": 0
+        }
+      }
+    ]
+  },
+  {
+    "name": "a failed post is retried and still leaves one comment",
+    "steps": [
+      {
+        "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "files": [
+          {
+            "filename": "src/parser.js",
+            "patch": "@@ -1,2 +1,2 @@\n const a = 1;\n-let i = 0;\n+let i = 1;"
+          }
+        ],
+        "modelReply": {
+          "severity": "high",
+          "summary": "Off-by-one risk",
+          "suggestions": [
+            {
+              "text": "Start at 0",
+              "blocking": true,
+              "line": 2
+            }
+          ],
+          "securityFlags": []
+        },
+        "githubErrors": [
+          {
+            "method": "POST",
+            "pathIncludes": "/comments",
+            "status": 502,
+            "times": 1
+          }
+        ],
+        "expect": {
+          "comments": 1,
+          "failedJobs": 0
+        }
+      }
+    ]
+  },
+  {
+    "name": "unsigned, badly signed and irrelevant deliveries start no review",
+    "steps": [
+      {
+        "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "files": [
+          {
+            "filename": "src/parser.js",
+            "patch": "@@ -1,2 +1,2 @@\n const a = 1;\n-let i = 0;\n+let i = 1;"
+          }
+        ],
+        "modelReply": {
+          "severity": "high",
+          "summary": "Off-by-one risk",
+          "suggestions": [
+            {
+              "text": "Start at 0",
+              "blocking": true,
+              "line": 2
+            }
+          ],
+          "securityFlags": []
+        },
+        "signature": "missing",
+        "expect": {
+          "httpStatus": 400,
+          "modelCalls": 0
+        }
+      },
+      {
+        "signature": "bad",
+        "expect": {
+          "httpStatus": 401,
+          "modelCalls": 0
+        }
+      },
+      {
+        "action": "closed",
+        "expect": {
+          "httpStatus": 200,
+          "modelCalls": 0,
+          "comments": 0
+        }
+      }
+    ]
+  }
+]

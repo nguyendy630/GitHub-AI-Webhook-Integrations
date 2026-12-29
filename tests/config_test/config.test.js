@@ -18,6 +18,7 @@ describe("parseConfig", () => {
             port: 3000,
             host: null,
             logLevel: "info",
+            githubApiUrl: "https://api.github.com",
             githubBotLogin: null,
             reviewModel: "gpt-5.4-nano",
             redis: { host: "localhost", port: 6379 },
@@ -26,6 +27,11 @@ describe("parseConfig", () => {
 
     it("reads HOST as the bind address", () => {
         expect(parseConfig({ ...REQUIRED_ENV, HOST: "127.0.0.1" }).host).toBe("127.0.0.1");
+    });
+
+    it("reads GH_API_URL for another GitHub host", () => {
+        expect(parseConfig({ ...REQUIRED_ENV, GH_API_URL: "https://github.example.com/api/v3" }).githubApiUrl)
+            .toBe("https://github.example.com/api/v3");
     });
 
     it("trims GH_BOT_LOGIN and reads REVIEW_MODEL", () => {

@@ -1,17 +1,18 @@
 // Text handling for .github/workflows/ai-review.yaml, which runs git, Claude and gh.
-//   node review.js request <event.json>                 prints the message for Claude
+//   node review.js request <event.json> <baseline.txt>  prints the message for Claude
 //   node review.js comment <event.json> <result.json>   prints the pull request comment
 
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 
 const MAX_DIFF_CHARS = 200_000;
+const MAX_BASELINE_CHARS = 10_000;
 const MAX_REVIEW_CHARS = 60_000;
 const REVIEW_START = "**TL;DR:**";
 const HTML_COMMENT = /<!--[\s\S]*?(-->|$)/g;
 const ANTHROPIC_TOKEN = /sk-ant-[\w-]{20,}/;
 
-function buildRequest(pullRequest, diff) {
+function buildRequest(pullRequest, diff, baseline) {
   const shownDiff =
     diff.length > MAX_DIFF_CHARS
       ? `${diff.slice(0, MAX_DIFF_CHARS)}\n\n(The diff was cut short here because it is too long.)`
@@ -19,6 +20,7 @@ function buildRequest(pullRequest, diff) {
   return [
     `Pull request #${pullRequest.number}: ${pullRequest.title}`,
     `Description:\n${pullRequest.body || "(none)"}`,
+    `End-to-end baseline on this head commit:\n${baseline.trim() || "(did not run)"}`,
     `Diff:\n${shownDiff}`,
   ].join("\n\n");
 }
@@ -50,7 +52,7 @@ function readJson(path) {
   return JSON.parse(fs.readFileSync(path, "utf8"));
 }
 
-function main([command, eventPath, resultPath]) {
+function main([command, eventPath, inputPath]) {
   const pullRequest = readJson(eventPath).pull_request;
   const headSha = pullRequest.head.sha;
   if (command === "request") {
@@ -58,10 +60,11 @@ function main([command, eventPath, resultPath]) {
       encoding: "utf8",
       maxBuffer: 100 * 1024 * 1024,
     });
-    return buildRequest(pullRequest, diff);
+    const baseline = fs.existsSync(inputPath) ? fs.readFileSync(inputPath, "utf8") : "";
+    return buildRequest(pullRequest, diff, baseline.slice(0, MAX_BASELINE_CHARS));
   }
   if (command === "comment") {
-    return buildComment(readJson(resultPath), headSha);
+    return buildComment(readJson(inputPath), headSha);
   }
   throw new Error(`Unknown command: ${command}`);
 }
